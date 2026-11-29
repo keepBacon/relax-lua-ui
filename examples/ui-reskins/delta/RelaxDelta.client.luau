@@ -1,5 +1,5 @@
 --!nonstrict
--- Relax UI / Delta native prototype 0.3 — mobile-first visual and layout refactor
+-- Relax UI / Delta native prototype 0.4 — Studio diagnostics and functional local tools
 -- Native Roblox client UI. Place this LocalScript in StarterPlayerScripts.
 -- No executor, injection, remote code retrieval, or arbitrary code execution.
 -- Original implementation; visual references: preview.html (V0.3), Volt, Better Delta UI, DeltaCustomizationModule.
@@ -30,12 +30,36 @@ local T = {
     green = Color3.fromHex("#78DC96"), warn = Color3.fromHex("#F2C24F"),
     red = Color3.fromHex("#FF7070"),
 }
-local settings = { motion = true, status = true, font = 14 }
+local settings = { motion = true, status = true, font = 14, performance = true, captureLogs = true }
 local alive, links = true, {}
 local tweens = setmetatable({}, { __mode = "k" })
 local V = { touch = UIS.TouchEnabled and not UIS.MouseEnabled } -- Visual controller state.
 V.guiService = game:GetService("GuiService")
 V.logService = game:GetService("LogService")
+local Diagnostics = { frameCount=0, frameTime=0, fps=nil, frameMs=nil, memory=nil, ping=nil, elapsed=0, started=os.clock() }
+Diagnostics.stats=game:GetService("Stats")
+-- The diagnostic engine uses only supported client APIs and fixed, authored actions.
+function Diagnostics.readOptional(fn)
+    local ok,value=pcall(fn)
+    if ok and type(value)=="number" and value==value and value>=0 and value<math.huge then return value end
+    return nil
+end
+function Diagnostics.sample()
+    Diagnostics.memory=Diagnostics.readOptional(function() return Diagnostics.stats:GetTotalMemoryUsageMb() end)
+    Diagnostics.ping=Diagnostics.readOptional(function() return player:GetNetworkPing()*1000 end)
+end
+function Diagnostics.resetFrames()
+    Diagnostics.frameCount=0; Diagnostics.frameTime=0; Diagnostics.elapsed=0
+    Diagnostics.fps=nil; Diagnostics.frameMs=nil
+end
+function Diagnostics.format(value,pattern)
+    if value==nil then return "N/A" end
+    return string.format(pattern,value)
+end
+function Diagnostics.snapshot()
+    return {fps=Diagnostics.fps,frameMs=Diagnostics.frameMs,memory=Diagnostics.memory,ping=Diagnostics.ping,
+        uptime=math.max(0,os.clock()-Diagnostics.started)}
+end
 local function new(class, props, p)
     local o = Instance.new(class)
     for k, v in pairs(props or {}) do o[k] = v end
@@ -239,7 +263,7 @@ local logo = frame(header,T.accent,9)
 local logoIcon=icon(logo,"brand",T.ink,26); rect(logoIcon,4,4,26,26)
 local brand = label(header,"RELAX UI",15,T.text,true)
 local subtitle = label(header,"DELTA / INTERFACE",10,T.sub,true)
-local version = label(header,"V0.3",10,T.sub,false,true)
+local version = label(header,"V0.4",10,T.sub,false,true)
 V.versionBg=frame(header,T.tile,4); outline(V.versionBg); version.Parent=V.versionBg; version.TextXAlignment=Enum.TextXAlignment.Center
 V.statusDot=frame(header,T.sub,4)
 V.statusText=label(header,"原生 UI 预览",11,T.sub)
@@ -289,7 +313,7 @@ local function toast(message)
 end
 
 local defs={
-    {"editor","编辑器","brand"},{"scripts","本地脚本","file"},{"cloud","云端脚本","cloud"},
+    {"editor","编辑器","brand"},{"scripts","本地脚本","file"},{"cloud","调试工具","settings"},
     {"console","控制台","terminal"},{"settings","设置","settings"},{"music","音乐播放器","music"}
 }
 local pages, navs, navLabels = {}, {}, {}
@@ -563,42 +587,80 @@ bind(editorScroll:GetPropertyChangedSignal("CanvasPosition"),function()
 end)
 newTabBtn.Activated:Connect(function() addTab() end)
 
--- Console only reports actions taken within this preview.
-local cp,cHead=makePage("console","控制台","Roblox 客户端输出 · 本地显示",4)
+-- Local console: bounded buffer, search, severity, pause capture, and follow mode.
+local cp,cHead=makePage("console","控制台","真实 Roblox 客户端日志 · 仅在本地查看",4)
 local filters=scroll(cp,Enum.ScrollingDirection.X); filters.ScrollBarThickness=2
 V.consolePanel=frame(cp,T.field,8); outline(V.consolePanel)
 local logList=scroll(V.consolePanel); list(logList,3)
 local clearLog=button(cp,"清空",nil)
 local filterButtons={}
+V.consoleSearch=input(cp,"搜索日志内容")
+V.captureButton=button(cp,"暂停采集",nil)
+V.followButton=button(filters,"跟随",nil)
+V.followButton:SetAttribute("Selected",true)
+V.followButton.BackgroundColor3=T.active
+V.followLogs=true
+V.logSequence=0
+V.logDirty=true
+V.consoleCount=label(V.consolePanel,"",10,T.sub,false,true)
+V.consoleCount.TextXAlignment=Enum.TextXAlignment.Right
 local function drawLogs()
+    if not alive then return end
+    V.logDirty=false
+    local oldY=logList.CanvasPosition.Y
     clearRows(logList)
+    local query=string.lower(V.consoleSearch.Text)
+    local count=0
     for _,e in ipairs(state.logs) do
-        if state.filter=="all" or e.kind==state.filter then
-            local l=label(logList,e.time.."  "..e.msg,12,T[e.kind] or T.text,false,true)
-            l.Size=UDim2.new(1,-7,0,0); l.AutomaticSize=Enum.AutomaticSize.Y
+        if (state.filter=="all" or e.kind==state.filter)
+            and (query=="" or string.find(string.lower(e.msg),query,1,true)) then
+            count+=1
+            local row=frame(logList)
+            row.Size=UDim2.new(1,-7,0,0)
+            row.AutomaticSize=Enum.AutomaticSize.Y
+            row.LayoutOrder=e.id
+            local l=label(row,e.time.."  "..e.msg,12,T[e.kind] or T.text,false,true)
+            l.Size=UDim2.new(1,0,0,0); l.AutomaticSize=Enum.AutomaticSize.Y
             l.TextWrapped=true; l.TextTruncate=Enum.TextTruncate.None
+            l.TextYAlignment=Enum.TextYAlignment.Top; l.RichText=false
         end
     end
+    if count==0 then
+        local empty=label(logList,"没有匹配的日志",12,T.sub)
+        empty.Size=UDim2.new(1,-7,0,32)
+    end
+    V.consoleCount.Text=string.format("%d / %d  ·  %s",count,#state.logs,settings.captureLogs and "LIVE" or "PAUSED")
     task.defer(function()
-        if alive then logList.CanvasPosition=Vector2.new(0,math.max(0,logList.AbsoluteCanvasSize.Y-logList.AbsoluteWindowSize.Y)) end
+        if not alive then return end
+        local maxY=math.max(0,logList.AbsoluteCanvasSize.Y-logList.AbsoluteWindowSize.Y)
+        logList.CanvasPosition=Vector2.new(0,V.followLogs and maxY or math.min(oldY,maxY))
     end)
 end
+function Diagnostics.trim(text,limit)
+    text=tostring(text)
+    if #text<=limit then return text end
+    local stop=limit
+    while stop>0 and string.byte(text,stop+1) and bit32.band(string.byte(text,stop+1),192)==128 do stop-=1 end
+    return text:sub(1,stop).."…"
+end
 local function log(kind,msg)
-    table.insert(state.logs,{kind=kind,msg=tostring(msg),time=os.date("%H:%M:%S")})
-    if #state.logs>150 then table.remove(state.logs,1) end
-    if V.logPending or not alive then return end
+    if not alive then return end
+    V.logSequence+=1
+    table.insert(state.logs,{kind=kind,msg=Diagnostics.trim(msg,2048),time=os.date("%H:%M:%S"),id=V.logSequence})
+    if #state.logs>300 then table.remove(state.logs,1) end
+    V.logDirty=true
+    if V.logPending then return end
     V.logPending=true
-    task.delay(.08,function()
+    task.delay(.18,function()
         V.logPending=false
-        if alive and activePage=="console" then drawLogs() end
+        if alive and activePage=="console" and V.logDirty then drawLogs() end
     end)
 end
 V.drawLogs=drawLogs
 bind(V.logService.MessageOut,function(message,kind)
-    local text=tostring(message)
-    if #text>2048 then text=text:sub(1,2048).."…" end
+    if not settings.captureLogs then return end
     local level=kind==Enum.MessageType.MessageWarning and "warn" or kind==Enum.MessageType.MessageError and "red" or "info"
-    log(level,text)
+    log(level,message)
 end)
 for i,d in ipairs({{"all","全部"},{"info","信息"},{"warn","警告"},{"red","错误"}}) do
     local b=button(filters,d[2],function()
@@ -613,7 +675,26 @@ for i,d in ipairs({{"all","全部"},{"info","信息"},{"warn","警告"},{"red","
     b:SetAttribute("Selected",d[1]=="all"); b.BackgroundColor3=d[1]=="all" and T.active or T.tile
     b.TextColor3=d[1]=="all" and T.text or T.sub
 end
+rect(V.followButton,240,0,64,32)
+V.followButton.Activated:Connect(function()
+    V.followLogs=not V.followLogs
+    V.followButton:SetAttribute("Selected",V.followLogs)
+    V.followButton.Text=V.followLogs and "跟随" or "固定"
+    animate(V.followButton,.14,{BackgroundColor3=V.followLogs and T.active or T.tile})
+    if V.followLogs then drawLogs() end
+end)
+function V.setCapture(on)
+    settings.captureLogs=on==true
+    V.captureButton.Text=settings.captureLogs and "暂停采集" or "恢复采集"
+    if activePage=="console" then drawLogs() end
+    if V.refreshDiagnosticTools then V.refreshDiagnosticTools() end
+end
+V.captureButton.Activated:Connect(function() V.setCapture(not settings.captureLogs) end)
+bind(V.consoleSearch:GetPropertyChangedSignal("Text"),function()
+    if activePage=="console" then drawLogs() end
+end)
 clearLog.Activated:Connect(function() table.clear(state.logs); drawLogs() end)
+
 
 -- Local script library is session-only text storage, never executed.
 local sp,sHead=makePage("scripts","本地脚本","本次会话中保存和管理文本",2)
@@ -660,9 +741,7 @@ local function tool(text,fn,primary)
     local b=button(tools,text,fn,primary)
     table.insert(toolbar,b)
 end
-tool("执行 · 预览",function()
-    toast("此独立界面未连接执行环境")
-end,true)
+tool("调试工具",function() go("cloud") end,true)
 tool("清空",function() code.Text=""; toast("已清空") end)
 tool("粘贴",function() code:CaptureFocus(); toast("请使用系统粘贴操作") end)
 tool("复制",function()
@@ -676,18 +755,145 @@ tool("复制",function()
 end)
 tool("保存",save)
 
--- Offline cloud page: only original visual search affordance, no network requests.
-local cl,clHead=makePage("cloud","云端脚本","保留搜索布局 · 离线预览",3)
-local cloudSearch=input(cl,"搜索脚本")
-V.cloudEmpty=frame(cl,T.field,8); outline(V.cloudEmpty)
-local cloudResult=label(V.cloudEmpty,"离线预览：未连接远程脚本服务。",13,T.sub)
-cloudResult.TextXAlignment=Enum.TextXAlignment.Center
-cloudResult.TextWrapped=true; cloudResult.TextTruncate=Enum.TextTruncate.None
-local function cloudQuery()
-    cloudResult.Text="离线预览：未发送查询。\n"..cloudSearch.Text
+-- Functional diagnostic catalog, with a fixed list of read-only local tools.
+-- No user-entered source or remote module is interpreted or executed.
+local cl,clHead=makePage("cloud","调试工具","客户端性能与已登记的诊断工具",3)
+local cloudSearch=input(cl,"搜索诊断工具")
+V.diagnosticList=scroll(cl); list(V.diagnosticList,7)
+V.metricPanel=frame(V.diagnosticList,T.strip,9); outline(V.metricPanel)
+V.metricPanel.LayoutOrder=1; V.metricPanel.Size=UDim2.new(1,-6,0,100)
+V.metricTitle=label(V.metricPanel,"CLIENT PERFORMANCE",10,T.sub,true,true)
+V.metricTitle.Position=UDim2.fromOffset(12,7); V.metricTitle.Size=UDim2.new(1,-24,0,17)
+V.metricValues={}
+for i,title in ipairs({"FPS","帧时间","内存","网络延迟¹"}) do
+    local tile=frame(V.metricPanel)
+    local value=label(tile,"N/A",20,T.text,true,true)
+    local name=label(tile,title,10,T.sub)
+    V.metricValues[i]={tile=tile,value=value,name=name}
 end
-local cloudBtn=button(cl,"搜索",cloudQuery)
-cloudSearch.FocusLost:Connect(function(enter) if enter then cloudQuery() end end)
+V.metricNote=label(V.metricPanel,"¹ 单程估计 · N/A 表示当前环境未提供数据",10,T.sub)
+V.metricNote.Position=UDim2.fromOffset(12,80); V.metricNote.Size=UDim2.new(1,-24,0,16)
+V.toolRows=frame(V.diagnosticList); V.toolRows.LayoutOrder=2
+V.toolRows.Size=UDim2.new(1,-6,0,0); V.toolRows.AutomaticSize=Enum.AutomaticSize.Y
+new("UIListLayout",{Padding=UDim.new(0,6),SortOrder=Enum.SortOrder.LayoutOrder},V.toolRows)
+function V.renderMetrics()
+    local snapshot=Diagnostics.snapshot()
+    local values={
+        Diagnostics.format(snapshot.fps,"%.0f"),
+        Diagnostics.format(snapshot.frameMs,"%.1f ms"),
+        Diagnostics.format(snapshot.memory,"%.0f MB"),
+        Diagnostics.format(snapshot.ping,"%.0f ms")
+    }
+    for i,v in ipairs(V.metricValues) do v.value.Text=values[i] end
+    if settings.performance and snapshot.fps then
+        modeLabel.Text=string.format("%.0f FPS",snapshot.fps)
+    else modeLabel.Text="LOCAL UI" end
+end
+function V.setPerformance(on)
+    settings.performance=on==true
+    Diagnostics.resetFrames()
+    Diagnostics.memory=nil; Diagnostics.ping=nil
+    V.renderMetrics()
+    if V.refreshDiagnosticTools then V.refreshDiagnosticTools() end
+end
+Diagnostics.actions={
+    {
+        title="性能快照",description="记录 FPS、帧时间、客户端内存及网络延迟",
+        run=function()
+            Diagnostics.sample()
+            V.renderMetrics()
+            local s=Diagnostics.snapshot()
+            return "FPS "..Diagnostics.format(s.fps,"%.1f")
+                .." | Frame "..Diagnostics.format(s.frameMs,"%.2f ms")
+                .." | Memory "..Diagnostics.format(s.memory,"%.1f MB")
+                .." | One-way ping "..Diagnostics.format(s.ping,"%.1f ms")
+        end
+    },{
+        title="视口检查",description="读取安全区域、窗口和设备输入尺寸",
+        run=function()
+            local viewport=root.AbsoluteSize
+            local win=window.AbsoluteSize
+            return string.format("Viewport %.0fx%.0f | Window %.0fx%.0f | Touch %s",
+                viewport.X,viewport.Y,win.X,win.Y,tostring(UIS.TouchEnabled))
+        end
+    },{
+        title="界面组件检查",description="统计本界面的组件数量，不扫描其他界面",
+        run=function()
+            local total,labels,buttons=0,0,0
+            for _,o in ipairs(gui:GetDescendants()) do
+                if o:IsA("GuiObject") then total+=1 end
+                if o:IsA("TextLabel") or o:IsA("TextBox") then labels+=1 end
+                if o:IsA("GuiButton") then buttons+=1 end
+            end
+            return string.format("Relax UI nodes: %d | Text: %d | Buttons: %d",total,labels,buttons)
+        end
+    },{
+        title="会话检查",description="统计当前界面运行时间、标签、文件和音乐",
+        run=function()
+            return string.format("Uptime %.0fs | Tabs %d | Session files %d | Tracks %d",
+                os.clock()-Diagnostics.started,#state.tabs,#state.files,#state.tracks)
+        end
+    },{
+        title="性能监测",description="开启或停止本地实时采样",
+        status=function() return settings.performance and "停用" or "启用" end,
+        run=function()
+            V.setPerformance(not settings.performance)
+            return settings.performance and "Performance sampling enabled" or "Performance sampling disabled"
+        end
+    },{
+        title="日志采集",description="控制客户端日志是否进入本地控制台",
+        status=function() return settings.captureLogs and "停用" or "启用" end,
+        run=function()
+            V.setCapture(not settings.captureLogs)
+            return settings.captureLogs and "Log capture enabled" or "Log capture paused"
+        end
+    }
+}
+function V.refreshDiagnosticTools()
+    if not alive then return end
+    clearRows(V.toolRows)
+    local query=string.lower(cloudSearch.Text)
+    local n=0
+    for i,action in ipairs(Diagnostics.actions) do
+        local match=query=="" or string.find(string.lower(action.title.." "..action.description),query,1,true)
+        if match then
+            n+=1
+            local row=frame(V.toolRows,T.tile,7); outline(row); row.LayoutOrder=i
+            row.Size=UDim2.new(1,0,0,60)
+            local title=label(row,action.title,13,T.text,true)
+            title.Position=UDim2.fromOffset(12,7); title.Size=UDim2.new(1,-106,0,21)
+            local desc=label(row,action.description,11,T.sub)
+            desc.Position=UDim2.fromOffset(12,31); desc.Size=UDim2.new(1,-106,0,20)
+            local run=button(row,action.status and action.status() or "检查",function()
+                local ok,result=pcall(action.run)
+                log(ok and "info" or "red",action.title..": "..tostring(result))
+                toast(ok and "已完成 · 结果见控制台" or "检查失败 · 详情见控制台")
+                V.refreshDiagnosticTools()
+            end)
+            run.Position=UDim2.new(1,-77,0,13); run.Size=UDim2.fromOffset(65,34)
+        end
+    end
+    if n==0 then
+        local empty=label(V.toolRows,"没有匹配的诊断工具",12,T.sub)
+        empty.Size=UDim2.new(1,0,0,40)
+    end
+end
+bind(cloudSearch:GetPropertyChangedSignal("Text"),V.refreshDiagnosticTools)
+bind(RunService.RenderStepped,function(dt)
+    if not settings.performance or not alive or dt<=0 then return end
+    Diagnostics.frameCount+=1
+    Diagnostics.frameTime+=dt
+    Diagnostics.elapsed+=dt
+    if Diagnostics.elapsed<.75 then return end
+    if Diagnostics.frameTime>0 then
+        Diagnostics.fps=Diagnostics.frameCount/Diagnostics.frameTime
+        Diagnostics.frameMs=1000*Diagnostics.frameTime/Diagnostics.frameCount
+    end
+    Diagnostics.frameCount=0; Diagnostics.frameTime=0; Diagnostics.elapsed=0
+    Diagnostics.sample()
+    V.renderMetrics()
+end)
+
 
 -- Settings; actual values affect native UI.
 local se,seHead=makePage("settings","设置","视觉与交互设置",5)
@@ -748,7 +954,7 @@ local function setFont(n)
     scheduleMeasure()
 end
 V.groupHeading("ABOUT")
-local about=settingRow("Relax UI / Delta","Native UI prototype · 不连接执行环境")
+local about=settingRow("Relax UI / Delta","V0.4 · Studio 本地诊断界面")
 local destroyBtn=button(about,"关闭界面",function() gui:Destroy() end)
 destroyBtn.Position=UDim2.new(1,-96,0,13); destroyBtn.Size=UDim2.fromOffset(84,34)
 
@@ -933,14 +1139,45 @@ pageLayouts.scripts=function(w,h)
     local y=sHead(w,h); rect(localSearch,0,y,w,36); rect(fileList,0,y+44,w,h-y-44)
 end
 pageLayouts.cloud=function(w,h)
-    local y=clHead(w,h); rect(cloudSearch,0,y,w-80,36); rect(cloudBtn,w-72,y,72,36)
-    rect(V.cloudEmpty,0,y+52,w,76); rect(cloudResult,8,4,w-16,68)
+    local y=clHead(w,h)
+    rect(cloudSearch,0,y,w,34)
+    rect(V.diagnosticList,0,y+41,w,h-y-41)
+    local columns=w>=480 and 4 or 2
+    local rows=math.ceil(4/columns)
+    local tileW=math.max(0,math.floor((w-30)/columns))
+    local tileH=48
+    local panelH=29+rows*tileH+24
+    V.metricPanel.Size=UDim2.new(1,-6,0,panelH)
+    for i,item in ipairs(V.metricValues) do
+        local row=math.floor((i-1)/columns); local column=(i-1)%columns
+        rect(item.tile,12+column*tileW,28+row*tileH,tileW-3,tileH)
+        rect(item.name,0,0,tileW-6,15)
+        item.value.TextSize=columns==2 and 18 or 20
+        rect(item.value,0,16,tileW-6,28)
+    end
+    rect(V.metricNote,12,panelH-20,w-30,16)
 end
 pageLayouts.console=function(w,h)
-    local y=cHead(w,h); rect(clearLog,w-62,0,62,32); rect(filters,0,y,w,34)
-    filters.CanvasSize=UDim2.fromOffset(240,34)
-    rect(V.consolePanel,0,y+42,w,h-y-42)
-    logList.Position=UDim2.fromOffset(10,10); logList.Size=UDim2.new(1,-20,1,-20)
+    local y=cHead(w,h)
+    local short=h<200
+    rect(clearLog,w-58,0,58,30)
+    rect(V.captureButton,w-154,0,90,30)
+    if w>=465 then
+        rect(filters,0,y,310,34)
+        rect(V.consoleSearch,318,y,w-318,32)
+        y+=40
+    else
+        rect(filters,0,y,w,34); y+=37
+        rect(V.consoleSearch,0,y,w,30); y+=35
+    end
+    filters.CanvasSize=UDim2.fromOffset(306,34)
+    filters.ScrollingEnabled=filters.AbsoluteSize.X<306
+    filters.ScrollBarImageTransparency=filters.ScrollingEnabled and .35 or 1
+    rect(V.consolePanel,0,y,w,h-y)
+    V.consoleCount.Visible=not short
+    rect(V.consoleCount,8,2,w-16,18)
+    local top=short and 7 or 22
+    logList.Position=UDim2.fromOffset(8,top); logList.Size=UDim2.new(1,-16,1,-top-7)
 end
 pageLayouts.settings=function(w,h)
     local y=seHead(w,h); rect(settingList,0,y,w,h-y)
@@ -1096,6 +1333,7 @@ go=function(key,instant)
     code:ReleaseFocus()
     activePage=key
     if key=="console" and V.drawLogs then V.drawLogs() end
+    if key=="cloud" and V.refreshDiagnosticTools then V.refreshDiagnosticTools(); V.renderMetrics() end
     local px,py=V.pageX or 10,V.pageY or 8
     for k,p in pairs(pages) do
         cancel(p); p.Visible=k==key
@@ -1192,5 +1430,5 @@ gui.Destroying:Connect(function()
 end)
 
 addTab("Untitled 1","")
-drawFiles(); drawSongs(); log("info","Relax UI native 0.3 ready")
+drawFiles(); drawSongs(); V.refreshDiagnosticTools(); V.renderMetrics(); log("info","Relax UI native 0.4 ready")
 layout(); go("editor",true)
