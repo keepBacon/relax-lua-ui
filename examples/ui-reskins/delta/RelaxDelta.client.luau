@@ -1,5 +1,5 @@
 --!nonstrict
--- Relax UI / Delta visual prototype 0.1
+-- Relax UI / Delta visual prototype 0.2 — V0.3 HTML visual parity
 -- Native Roblox client UI. Place this LocalScript in StarterPlayerScripts.
 -- No executor, injection, remote code retrieval, or arbitrary code execution.
 -- Original implementation; design reference: preview.html (V0.3).
@@ -18,11 +18,13 @@ local old = parent:FindFirstChild("RelaxDeltaPreview")
 if old then old:Destroy() end
 
 local T = {
-    panel = Color3.fromHex("#0F0F11"), side = Color3.fromHex("#131315"),
-    tile = Color3.fromHex("#17171A"), hover = Color3.fromHex("#1E1E22"),
-    active = Color3.fromHex("#26262B"), stroke = Color3.fromHex("#2A2A30"),
-    field = Color3.fromHex("#0A0A0C"), text = Color3.fromHex("#EDEDEF"),
-    sub = Color3.fromHex("#A3A3AB"), muted = Color3.fromHex("#767680"),
+    panel = Color3.fromHex("#101012"), side = Color3.fromHex("#131315"),
+    tile = Color3.fromHex("#1A1A1D"), hover = Color3.fromHex("#222225"),
+    active = Color3.fromHex("#29292D"), stroke = Color3.fromHex("#303035"),
+    field = Color3.fromHex("#0B0B0D"), text = Color3.fromHex("#EFEFF1"),
+    sub = Color3.fromHex("#AAAAB1"), muted = Color3.fromHex("#85858F"),
+    header = Color3.fromHex("#151517"), strip = Color3.fromHex("#171719"),
+    rule = Color3.fromHex("#252528"), focused = Color3.fromHex("#68686F"),
     accent = Color3.fromHex("#F2F2F3"), ink = Color3.fromHex("#0F0F11"),
     green = Color3.fromHex("#78DC96"), warn = Color3.fromHex("#F2C24F"),
     red = Color3.fromHex("#FF7070"),
@@ -30,6 +32,7 @@ local T = {
 local settings = { motion = true, status = true, font = 14 }
 local alive, links = true, {}
 local tweens = setmetatable({}, { __mode = "k" })
+local V = {} -- Visual-only references and transition state.
 local function new(class, props, p)
     local o = Instance.new(class)
     for k, v in pairs(props or {}) do o[k] = v end
@@ -43,7 +46,11 @@ local function bind(signal, fn)
 end
 local function cancel(o)
     local t = tweens[o]
-    if t then t:Cancel(); tweens[o] = nil end
+    if t then
+        tweens[o] = nil
+        t:Cancel()
+        t:Destroy()
+    end
 end
 local function animate(o, duration, props)
     cancel(o)
@@ -53,6 +60,79 @@ local function animate(o, duration, props)
     end
     local t = TweenService:Create(o, TweenInfo.new(duration, Enum.EasingStyle.Quint, Enum.EasingDirection.Out), props)
     tweens[o] = t
+    t.Completed:Connect(function()
+        if tweens[o] == t then
+            tweens[o] = nil
+            t:Destroy()
+        end
+    end)
+    t:Play()
+end
+-- Native property fade: no offscreen CanvasGroup, no whole-window scale.
+-- At most one page/window fade at a time. Restores every original alpha on interruption.
+function V.stopFade()
+    local f = V.fadeState
+    if not f then return end
+    V.fadeState = nil
+    if f.changed then f.changed:Disconnect() end
+    if f.completed then f.completed:Disconnect() end
+    f.tween:Cancel()
+    f.tween:Destroy()
+    f.value:Destroy()
+    for _, r in ipairs(f.records) do
+        if r.object.Parent then r.object[r.property] = r.alpha end
+    end
+end
+function V.fade(target, from, to, seconds, done)
+    V.stopFade()
+    if not settings.motion then if done then done() end; return end
+    local records = {}
+    local function collect(o)
+        if o:IsA("GuiObject") then
+            if not o.Visible then return end
+            local function add(prop)
+                local a = o[prop]
+                if a < 1 then table.insert(records,{object=o,property=prop,alpha=a}) end
+            end
+            add("BackgroundTransparency")
+            if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then
+                add("TextTransparency"); add("TextStrokeTransparency")
+            elseif o:IsA("ImageLabel") or o:IsA("ImageButton") then
+                add("ImageTransparency")
+            end
+            if o:IsA("ScrollingFrame") then add("ScrollBarImageTransparency") end
+        elseif o:IsA("UIStroke") and o.Enabled and o.Transparency < 1 then
+            table.insert(records,{object=o,property="Transparency",alpha=o.Transparency})
+        end
+        if #records > 480 then return end
+        for _, child in ipairs(o:GetChildren()) do
+            collect(child)
+            if #records > 480 then break end
+        end
+    end
+    collect(target)
+    -- Large document lists keep the position animation without hundreds of alpha updates.
+    if #records == 0 or #records > 480 then
+        if done then task.delay(seconds,function() if alive then done() end end) end
+        return
+    end
+    local value = Instance.new("NumberValue")
+    value.Value = from
+    local t = TweenService:Create(value,TweenInfo.new(seconds,Enum.EasingStyle.Quint,Enum.EasingDirection.Out),{Value=to})
+    local f = {records=records,value=value,tween=t}
+    V.fadeState=f
+    local function apply(alpha)
+        for _,r in ipairs(records) do
+            if r.object.Parent then r.object[r.property]=1-(1-r.alpha)*alpha end
+        end
+    end
+    apply(from)
+    f.changed=value:GetPropertyChangedSignal("Value"):Connect(function() apply(value.Value) end)
+    f.completed=t.Completed:Connect(function()
+        if V.fadeState~=f then return end
+        if done then done() end
+        V.stopFade()
+    end)
     t:Play()
 end
 local function rect(o, x, y, w, h)
@@ -63,7 +143,7 @@ local function corner(o, r)
     new("UICorner", { CornerRadius = UDim.new(0, r or 7) }, o)
 end
 local function outline(o, color)
-    new("UIStroke", { Color = color or T.stroke, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
+    return new("UIStroke", { Color = color or T.stroke, Thickness = 1, ApplyStrokeMode = Enum.ApplyStrokeMode.Border }, o)
 end
 local function frame(p, color, r)
     local o = new("Frame", { BackgroundColor3 = color or T.panel, BorderSizePixel = 0,
@@ -84,10 +164,23 @@ local function button(p, text, cb, primary)
         Text = text, TextColor3 = primary and T.ink or T.text, Font = Enum.Font.GothamMedium,
         TextSize = 13, TextScaled = false }, p)
     corner(b, 7); outline(b)
+    local function resting()
+        return b:GetAttribute("Selected") and T.active or base
+    end
+    local hovered=false
     b.MouseEnter:Connect(function()
-        animate(b, .12, { BackgroundColor3 = primary and T.sub or T.hover })
+        hovered=true
+        animate(b, .14, { BackgroundColor3 = primary and T.sub or T.hover })
     end)
-    b.MouseLeave:Connect(function() animate(b, .12, { BackgroundColor3 = base }) end)
+    b.MouseLeave:Connect(function()
+        hovered=false; animate(b, .14, { BackgroundColor3 = resting() })
+    end)
+    b.MouseButton1Down:Connect(function()
+        animate(b,.08,{BackgroundColor3=primary and T.muted or T.active})
+    end)
+    b.MouseButton1Up:Connect(function()
+        animate(b,.14,{BackgroundColor3=hovered and (primary and T.sub or T.hover) or resting()})
+    end)
     if cb then b.Activated:Connect(cb) end
     return b
 end
@@ -115,7 +208,10 @@ local function list(p, gap)
 end
 local function clearRows(p)
     for _, o in ipairs(p:GetChildren()) do
-        if o:IsA("GuiObject") then o:Destroy() end
+        if o:IsA("GuiObject") then
+            for _,child in ipairs(o:GetDescendants()) do cancel(child) end
+            cancel(o); o:Destroy()
+        end
     end
 end
 local function line(p, x1,y1,x2,y2,color,width)
@@ -141,6 +237,14 @@ local function icon(p, name, color, size)
     elseif name == "file" then
         l(6,3,14,3); l(14,3,19,8); l(19,8,19,21); l(19,21,6,21); l(6,21,6,3)
         l(14,3,14,8); l(14,8,19,8); l(8,11,11,14); l(11,14,8,17); l(13,17,16,17)
+    elseif name == "play" then
+        l(7,5,19,12); l(19,12,7,19); l(7,19,7,5)
+    elseif name == "pause" then
+        l(9,5,9,19); l(15,5,15,19)
+    elseif name == "prev" then
+        l(6,5,6,19); l(18,5,9,12); l(9,12,18,19); l(18,19,18,5)
+    elseif name == "next" then
+        l(18,5,18,19); l(6,5,15,12); l(15,12,6,19); l(6,19,6,5)
     elseif name == "terminal" then
         l(4,6,10,12); l(10,12,4,18); l(13,18,21,18)
     elseif name == "cloud" then
@@ -160,20 +264,24 @@ local gui = new("ScreenGui", { Name = "RelaxDeltaPreview", ResetOnSpawn = false,
     IgnoreGuiInset = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 20 }, parent)
 local root = frame(gui); root.Size = UDim2.fromScale(1,1)
 local sound = new("Sound", { Name = "RelaxDeltaMusic", Volume = .6 }, SoundService)
-local window = frame(root,T.panel,14); outline(window); window.ClipsDescendants = true
-local header = frame(window,T.panel)
+local window = frame(root,T.panel,16); outline(window,Color3.fromHex("#36363A")); window.ClipsDescendants = true
+local header = frame(window,T.header)
 local border = frame(header,T.stroke)
 local logo = frame(header,T.accent,9)
 local logoIcon=icon(logo,"brand",T.ink,26); rect(logoIcon,4,4,26,26)
 local brand = label(header,"RELAX UI",15,T.text,true)
 local subtitle = label(header,"DELTA / INTERFACE",10,T.sub,true)
-local version = label(header,"V0.1 NATIVE",10,T.sub,false,true)
+local version = label(header,"V0.2",10,T.sub,false,true)
+V.versionBg=frame(header,T.tile,4); outline(V.versionBg); version.Parent=V.versionBg; version.TextXAlignment=Enum.TextXAlignment.Center
+V.statusDot=frame(header,T.sub,4)
+V.statusText=label(header,"原生 UI 预览",11,T.sub)
+V.sheen=frame(header,Color3.fromHex("#FFFFFF")); V.sheen.BackgroundTransparency=.93
 local minimize = button(header,"—",nil)
 local sidebar = frame(window,T.side)
 local navScroll = scroll(sidebar)
 local sideRule = frame(sidebar,T.stroke)
 local workspace = frame(window); workspace.ClipsDescendants = true
-local footer = frame(window,T.panel)
+local footer = frame(window,T.header)
 local footRule = frame(footer,T.stroke)
 local foot = label(footer,"RELAX UI / DELTA",10,T.sub,true)
 local metricsLabel = label(footer,"Ln 1 · 14 px",11,T.sub,false,true)
@@ -185,6 +293,7 @@ local launchIcon=icon(launcher,"brand",T.ink,28); rect(launchIcon,10,10,28,28)
 
 local toastBox = frame(root,T.tile,7); outline(toastBox)
 toastBox.Visible=false; toastBox.ZIndex=20
+V.toastSlit=frame(toastBox,T.accent,1); V.toastSlit.ZIndex=21; V.toastSlit.Size=UDim2.new(0,2,1,-12); V.toastSlit.Position=UDim2.fromOffset(0,6)
 local toastText=label(toastBox,"",13,T.text); toastText.TextWrapped=true; toastText.ZIndex=21
 toastText.Size=UDim2.new(1,-20,1,0); toastText.Position=UDim2.fromOffset(10,0)
 local toastId=0
@@ -194,11 +303,19 @@ local function toast(message)
     local id=toastId
     toastText.Text=tostring(message); toastBox.Visible=true
     local w=math.min(340,math.max(160,root.AbsoluteSize.X-24))
-    rect(toastBox,math.max(8,root.AbsoluteSize.X-w-12),math.max(8,root.AbsoluteSize.Y-58),w,46)
-    toastBox.BackgroundTransparency=.18
-    animate(toastBox,.16,{BackgroundTransparency=0})
+    local x,y=math.max(8,root.AbsoluteSize.X-w-12),math.max(8,root.AbsoluteSize.Y-58)
+    rect(toastBox,x,y+(settings.motion and 8 or 0),w,46)
+    toastBox.BackgroundTransparency=settings.motion and .5 or 0
+    toastText.TextTransparency=settings.motion and .6 or 0
+    animate(toastBox,.18,{Position=UDim2.fromOffset(x,y),BackgroundTransparency=0})
+    animate(toastText,.18,{TextTransparency=0})
     task.delay(2.4,function()
-        if alive and toastId==id then toastBox.Visible=false end
+        if not alive or toastId~=id then return end
+        animate(toastBox,.18,{Position=UDim2.fromOffset(x,y+8),BackgroundTransparency=1})
+        animate(toastText,.18,{TextTransparency=1})
+        task.delay(settings.motion and .18 or 0,function()
+            if alive and toastId==id then toastBox.Visible=false end
+        end)
     end)
 end
 
@@ -215,21 +332,24 @@ local pw,ph=0,0
 local compact=false
 local function makePage(key,title,desc,index)
     local p=frame(workspace); p.Name=key; p.Visible=key=="editor"; p.ClipsDescendants=true
-    local eyebrow=label(p,string.format("WORKSPACE / %02d",index),10,T.sub,true,true)
-    local head=label(p,title,19,T.text,true)
+    local eyebrow=label(p,string.format("%s / %02d",key=="settings" and "PREFERENCES" or key=="music" and "MEDIA" or "WORKSPACE",index),9,T.muted,true,true)
+    local head=label(p,title,23,T.text,true)
     local details=label(p,desc,12,T.sub)
     pages[key]=p
     return p, function(w,h)
-        rect(eyebrow,0,0,w,13)
-        rect(head,0,14,w,25)
-        rect(details,0,39,w,17)
         local short = h < 290
+        head.TextSize=short and 16 or (compact and 18 or 23)
+        rect(eyebrow,0,0,w,13)
+        rect(head,0,17,w,29)
+        rect(details,0,47,w,17)
         eyebrow.Visible=not short; details.Visible=not short
         if short then rect(head,0,0,w,25) end
-        return short and 32 or 64
+        return short and 32 or 72
     end
 end
 local go
+V.workLabel=label(navScroll,"WORKSPACE",10,T.muted,true,true)
+V.mediaLabel=label(navScroll,"MEDIA",10,T.muted,true,true)
 for i,d in ipairs(defs) do
     local key=d[1]
     local b=new("TextButton",{Text="",AutoButtonColor=false,BackgroundColor3=T.side,BorderSizePixel=0},navScroll)
@@ -237,28 +357,52 @@ for i,d in ipairs(defs) do
     local bar=frame(b,T.accent,1); bar.Name="Indicator"; bar.Visible=false
     navs[key]=b; navIcons[key]=icon(b,d[3],T.text,20)
     navLabels[key]=label(b,d[2],13,T.sub)
+    b.MouseEnter:Connect(function()
+        if activePage~=key then animate(b,.14,{BackgroundColor3=T.hover}) end
+    end)
+    b.MouseLeave:Connect(function()
+        animate(b,.14,{BackgroundColor3=activePage==key and T.active or T.side})
+    end)
     b.Activated:Connect(function() go(key) end)
 end
-local mini = button(navScroll,"",function() go("music") end)
-local miniIcon=icon(mini,"music",T.text,20)
-local miniTitle=label(mini,"未选择音乐",11,T.sub)
+local mini = frame(navScroll,T.strip,9); outline(mini)
+V.miniCover=button(mini,"",function() go("music") end)
+local miniIcon=icon(V.miniCover,"music",T.text,20)
+local miniTitle=label(mini,"未选择音乐",10,T.text,true)
+V.miniState=label(mini,"本地播放",10,T.sub)
+V.miniPlay=button(mini,"",function() if V.togglePlayback then V.togglePlayback() end end)
+V.miniPlay.BackgroundTransparency=1; V.miniPlay:FindFirstChildOfClass("UIStroke").Transparency=1
+V.miniPlayIcon=icon(V.miniPlay,"play",T.text,16); rect(V.miniPlayIcon,5,7,16,16)
+V.miniPauseIcon=icon(V.miniPlay,"pause",T.text,16); rect(V.miniPauseIcon,5,7,16,16); V.miniPauseIcon.Visible=false
 
 -- Editor: a genuine TextBox, line gutter and independent scroll container.
 -- Text remains native, with integer font sizes; no CanvasGroup/UIScale.
 local ep,eHead=makePage("editor","编辑器","原生文本编辑 · 多标签页",1)
 local newTabBtn=button(ep,"+ 新建",nil)
 local tabs=scroll(ep,Enum.ScrollingDirection.X)
-local editorPanel=frame(ep,T.field,8); outline(editorPanel); editorPanel.ClipsDescendants=true
-local editorScroll=scroll(editorPanel,Enum.ScrollingDirection.XY)
-local gutter=label(editorScroll,"1",settings.font,T.muted,false,true)
+local editorPanel=frame(ep,T.field,10); V.editorStroke=outline(editorPanel); editorPanel.ClipsDescendants=true
+V.tabStrip=frame(editorPanel,T.strip)
+tabs.Parent=V.tabStrip
+V.tabRule=frame(V.tabStrip,T.stroke)
+V.editorMeta=label(V.tabStrip,"LUAU",10,T.muted,false,true)
+V.editorMeta.TextXAlignment=Enum.TextXAlignment.Right
+V.editorArea=frame(editorPanel)
+V.gutterWrap=frame(V.editorArea); V.gutterWrap.ClipsDescendants=true
+V.gutterRule=frame(V.gutterWrap,T.rule)
+local editorScroll=scroll(V.editorArea,Enum.ScrollingDirection.XY)
+local gutter=label(V.gutterWrap,"1",settings.font,T.muted,false,true)
 gutter.TextXAlignment=Enum.TextXAlignment.Right; gutter.TextYAlignment=Enum.TextYAlignment.Top
 gutter.TextTruncate=Enum.TextTruncate.None
 local code = new("TextBox",{Name="Code",BackgroundTransparency=1,BorderSizePixel=0,Text="",
     MultiLine=true,ClearTextOnFocus=false,TextWrapped=false,TextScaled=false,TextSize=settings.font,
     TextColor3=T.text,Font=Enum.Font.Code,TextXAlignment=Enum.TextXAlignment.Left,
     TextYAlignment=Enum.TextYAlignment.Top},editorScroll)
-local editFoot=label(ep,"Luau · UTF-8",11,T.sub,false,true)
-local lineCount=label(ep,"1 line",11,T.sub,false,true); lineCount.TextXAlignment=Enum.TextXAlignment.Right
+V.editorBottom=frame(editorPanel,T.header)
+V.editorFootRule=frame(V.editorBottom,T.rule)
+local editFoot=label(V.editorBottom,"Luau · UTF-8",10,T.sub,false,true)
+local lineCount=label(V.editorBottom,"1 line",10,T.sub,false,true); lineCount.TextXAlignment=Enum.TextXAlignment.Right
+code.Focused:Connect(function() animate(V.editorStroke,.14,{Color=T.focused}) end)
+code.FocusLost:Connect(function() animate(V.editorStroke,.14,{Color=T.stroke}) end)
 local tools=scroll(ep,Enum.ScrollingDirection.X)
 tools.ScrollBarThickness=2
 local toolbar={}
@@ -276,23 +420,35 @@ end
 local function measure()
     if not alive then return end
     local raw=code.Text
-    local lines=string.split(raw,"\n")
-    local nums=table.create(#lines)
-    local width=0
     local fontSize=settings.font
-    local pitch=TextService:GetTextSize("M",fontSize,Enum.Font.Code,Vector2.new(100000,100000)).Y
-    pitch=math.max(fontSize,pitch)
-    for i,s in ipairs(lines) do
-        nums[i]=tostring(i)
-        width=math.max(width,TextService:GetTextSize(s,fontSize,Enum.Font.Code,Vector2.new(100000,100000)).X)
+    local count=1
+    for _ in string.gmatch(raw,"\n") do count+=1 end
+    local limit=Vector2.new(100000,100000)
+    local one=TextService:GetTextSize("M",fontSize,Enum.Font.Code,limit).Y
+    local two=TextService:GetTextSize("M\nM",fontSize,Enum.Font.Code,limit).Y
+    local basePitch=math.max(1,two-one)
+    local pitch=math.max(23,fontSize+4,basePitch)
+    code.LineHeight=pitch/basePitch; gutter.LineHeight=code.LineHeight
+    if V.lineCount~=count then
+        local nums=table.create(count)
+        for i=1,count do nums[i]=tostring(i) end
+        gutter.Text=table.concat(nums,"\n"); V.lineCount=count
     end
-    gutter.Text=table.concat(nums,"\n")
-    local height=math.max(editorScroll.AbsoluteWindowSize.Y-24,#lines*pitch+18)
-    local gw=math.max(38,#tostring(#lines)*fontSize*.65+12)
-    rect(gutter,3,9,gw-8,height)
-    rect(code,gw+9,9,math.max(editorScroll.AbsoluteWindowSize.X-gw-21,width+28),height)
-    editorScroll.CanvasSize=UDim2.fromOffset(gw+math.max(editorScroll.AbsoluteWindowSize.X-gw,width+45),height+19)
-    lineCount.Text=tostring(#lines).." lines"; cursorStatus()
+    if V.measuredText~=raw or V.measuredFont~=fontSize then
+        V.measuredText=raw; V.measuredFont=fontSize
+        V.measuredWidth=TextService:GetTextSize(raw,fontSize,Enum.Font.Code,limit).X
+    end
+    local gw=math.max(compact and 36 or 48,math.round(#tostring(count)*fontSize*.65+12))
+    local area=V.editorArea.AbsoluteSize
+    rect(V.gutterWrap,0,0,gw,area.Y)
+    rect(V.gutterRule,gw-1,0,1,area.Y)
+    rect(editorScroll,gw,0,area.X-gw,area.Y)
+    local width=math.max(0,area.X-gw-20,V.measuredWidth+28)
+    local height=math.max(0,area.Y-22,count*pitch+one)
+    rect(gutter,3,9-editorScroll.CanvasPosition.Y,gw-12,height)
+    rect(code,12,9,width,height)
+    editorScroll.CanvasSize=UDim2.fromOffset(width+24,height+19)
+    lineCount.Text=tostring(count).." lines"; cursorStatus()
 end
 local function scheduleMeasure()
     if measurePending or not alive then return end
@@ -310,13 +466,16 @@ end
 renderTabs=function()
     clearRows(tabs)
     local x=0
+    local th=V.tabHeight or 34
     for i,t in ipairs(state.tabs) do
-        local tile=frame(tabs,t.id==state.active and T.active or T.tile,6); outline(tile)
+        local tile=frame(tabs,t.id==state.active and T.field or T.strip,6)
+        if t.id==state.active then outline(tile); local top=frame(tile,T.accent); top.Position=UDim2.fromOffset(7,0); top.Size=UDim2.new(1,-14,0,1) end
         local w=math.clamp(math.round(TextService:GetTextSize(t.name,12,Enum.Font.GothamMedium,Vector2.new(500,100)).X)+52,100,190)
-        rect(tile,x,0,w,34)
+        rect(tile,x,0,w,th)
         local open=button(tile,t.name,function() state.active=t.id; renderEditor() end)
         open.TextTruncate=Enum.TextTruncate.AtEnd
-        rect(open,2,2,w-30,30)
+        open.BackgroundTransparency=1; open:FindFirstChildOfClass("UIStroke").Transparency=1
+        rect(open,2,1,w-30,th-2)
         local close=button(tile,"×",function()
             local was=state.active==t.id
             for j,v in ipairs(state.tabs) do if v.id==t.id then table.remove(state.tabs,j); break end end
@@ -324,10 +483,11 @@ renderTabs=function()
             if was then state.active=state.tabs[math.max(1,math.min(i,#state.tabs))].id end
             renderEditor()
         end)
-        rect(close,w-26,2,24,30)
+        close.BackgroundTransparency=1; close.TextColor3=T.sub; close:FindFirstChildOfClass("UIStroke").Transparency=1
+        rect(close,w-26,1,24,th-2)
         x+=w+6
     end
-    tabs.CanvasSize=UDim2.fromOffset(x,34)
+    tabs.CanvasSize=UDim2.fromOffset(x,th)
 end
 renderEditor=function()
     local t=currentTab()
@@ -350,13 +510,17 @@ bind(code:GetPropertyChangedSignal("Text"),function()
     scheduleMeasure()
 end)
 bind(code:GetPropertyChangedSignal("CursorPosition"),cursorStatus)
-bind(editorScroll:GetPropertyChangedSignal("AbsoluteWindowSize"),scheduleMeasure)
+bind(V.editorArea:GetPropertyChangedSignal("AbsoluteSize"),scheduleMeasure)
+bind(editorScroll:GetPropertyChangedSignal("CanvasPosition"),function()
+    gutter.Position=UDim2.fromOffset(3,9-math.round(editorScroll.CanvasPosition.Y))
+end)
 newTabBtn.Activated:Connect(function() addTab() end)
 
 -- Console only reports actions taken within this preview.
 local cp,cHead=makePage("console","控制台","仅展示本地预览状态",4)
-local filters=frame(cp)
-local logList=scroll(cp); list(logList,3)
+local filters=scroll(cp,Enum.ScrollingDirection.X); filters.ScrollBarThickness=2
+V.consolePanel=frame(cp,T.field,8); outline(V.consolePanel)
+local logList=scroll(V.consolePanel); list(logList,3)
 local clearLog=button(cp,"清空",nil)
 local filterButtons={}
 local function drawLogs()
@@ -380,10 +544,15 @@ end
 for i,d in ipairs({{"all","全部"},{"info","信息"},{"warn","警告"},{"red","错误"}}) do
     local b=button(filters,d[2],function()
         state.filter=d[1]
-        for k,o in pairs(filterButtons) do o.TextColor3=k==d[1] and T.accent or T.sub end
+        for k,o in pairs(filterButtons) do
+            o:SetAttribute("Selected",k==d[1]); o.TextColor3=k==d[1] and T.accent or T.sub
+            animate(o,.14,{BackgroundColor3=k==d[1] and T.active or T.tile})
+        end
         drawLogs()
     end)
     rect(b,(i-1)*60,0,54,32); filterButtons[d[1]]=b
+    b:SetAttribute("Selected",d[1]=="all"); b.BackgroundColor3=d[1]=="all" and T.active or T.tile
+    b.TextColor3=d[1]=="all" and T.text or T.sub
 end
 clearLog.Activated:Connect(function() table.clear(state.logs); drawLogs() end)
 
@@ -452,7 +621,9 @@ tool("保存",save)
 -- Offline cloud page: only original visual search affordance, no network requests.
 local cl,clHead=makePage("cloud","云端脚本","保留搜索布局 · 离线预览",3)
 local cloudSearch=input(cl,"搜索脚本")
-local cloudResult=label(cl,"离线预览：未连接远程脚本服务。",13,T.sub)
+V.cloudEmpty=frame(cl,T.field,8); outline(V.cloudEmpty)
+local cloudResult=label(V.cloudEmpty,"离线预览：未连接远程脚本服务。",13,T.sub)
+cloudResult.TextXAlignment=Enum.TextXAlignment.Center
 cloudResult.TextWrapped=true; cloudResult.TextTruncate=Enum.TextTruncate.None
 local function cloudQuery()
     cloudResult.Text="离线预览：未发送查询。\n"..cloudSearch.Text
@@ -462,45 +633,62 @@ cloudSearch.FocusLost:Connect(function(enter) if enter then cloudQuery() end end
 
 -- Settings; actual values affect native UI.
 local se,seHead=makePage("settings","设置","视觉与交互设置",5)
-local settingList=scroll(se); list(settingList,7)
+local settingList=scroll(se); list(settingList,4)
+V.settingOrder=0
+function V.groupHeading(title)
+    V.settingOrder+=1
+    local row=frame(settingList); row.Size=UDim2.new(1,-6,0,24); row.LayoutOrder=V.settingOrder
+    local l=label(row,title,10,T.sub,true,true)
+    local width=math.round(TextService:GetTextSize(title,10,Enum.Font.Code,Vector2.new(500,100)).X)+16
+    rect(l,4,0,width,24)
+    local rule=frame(row,T.rule); rule.Position=UDim2.fromOffset(width+7,12); rule.Size=UDim2.new(1,-width-11,0,1)
+end
+V.groupHeading("APPEARANCE")
 local function settingRow(title,desc)
-    local row=frame(settingList,T.tile,7); row.Size=UDim2.new(1,-6,0,60); outline(row)
-    local a=label(row,title,13,T.text,true); a.Position=UDim2.fromOffset(12,8); a.Size=UDim2.new(1,-130,0,20)
-    local b=label(row,desc,11,T.sub); b.Position=UDim2.fromOffset(12,31); b.Size=UDim2.new(1,-130,0,18)
+    V.settingOrder+=1
+    local row=frame(settingList); row.Size=UDim2.new(1,-6,0,58); row.LayoutOrder=V.settingOrder
+    local rule=frame(row,T.rule); rule.Position=UDim2.new(0,0,1,-1); rule.Size=UDim2.new(1,0,0,1)
+    local a=label(row,title,13,T.text,true); a.Position=UDim2.fromOffset(4,8); a.Size=UDim2.new(1,-130,0,20)
+    local b=label(row,desc,11,T.sub); b.Position=UDim2.fromOffset(4,30); b.Size=UDim2.new(1,-130,0,18)
     return row
 end
 local layout
 local function toggle(title,desc,key,changed)
     local row=settingRow(title,desc)
-    local b=button(row,settings[key] and "开启" or "关闭",nil)
-    b.Position=UDim2.new(1,-86,0,13); b.Size=UDim2.fromOffset(74,34)
-    local function refresh()
-        b.Text=settings[key] and "开启" or "关闭"
-        b.TextColor3=settings[key] and T.accent or T.sub
+    local hit=new("TextButton",{Name=key.."Switch",Text="",AutoButtonColor=false,BackgroundTransparency=1,
+        Position=UDim2.new(1,-66,0,7),Size=UDim2.fromOffset(60,44)},row)
+    local track=frame(hit,T.field,10); outline(track); rect(track,10,12,34,20)
+    local knob=frame(track,T.muted,7); rect(knob,3,3,14,14)
+    local function refresh(instant)
+        local on=settings[key]
+        animate(track,instant and 0 or .15,{BackgroundColor3=on and T.accent or T.field})
+        animate(knob,instant and 0 or .15,{Position=UDim2.fromOffset(on and 17 or 3,3),
+            BackgroundColor3=on and T.ink or T.muted})
+        hit:SetAttribute("Checked",on)
     end
-    b.Activated:Connect(function()
-        settings[key]=not settings[key]; refresh()
+    hit.Activated:Connect(function()
+        settings[key]=not settings[key]; refresh(false)
         if changed then changed(settings[key]) end
     end)
-    refresh()
+    refresh(true)
 end
 toggle("流畅动画","Quint 缓动 / 不缩放文字","motion",function(v)
     if not v then
-        for _,p in pairs(pages) do cancel(p); p.Position=UDim2.fromOffset(0,0) end
+        V.stopFade()
+        for _,p in pairs(pages) do cancel(p) end
         cancel(window); if layout then layout() end
     end
 end)
 toggle("底部状态栏","显示编辑状态与字号","status",function() if layout then layout() end end)
 local fontRow=settingRow("编辑器字号","固定整数像素 · 12–20")
 local fontVal=label(fontRow,tostring(settings.font),13,T.text,true,true)
-fontVal.TextXAlignment=Enum.TextXAlignment.Center; fontVal.Position=UDim2.new(1,-75,0,13); fontVal.Size=UDim2.fromOffset(32,34)
+fontVal.TextXAlignment=Enum.TextXAlignment.Center; fontVal.Position=UDim2.new(1,-36,0,12); fontVal.Size=UDim2.fromOffset(32,34)
 local function setFont(n)
-    settings.font=math.clamp(n,12,20)
+    settings.font=math.clamp(math.round(n),12,20)
     fontVal.Text=tostring(settings.font); code.TextSize=settings.font; gutter.TextSize=settings.font
     scheduleMeasure()
 end
-local fontDown=button(fontRow,"−",function() setFont(settings.font-1) end); fontDown.Position=UDim2.new(1,-107,0,13); fontDown.Size=UDim2.fromOffset(30,34)
-local fontUp=button(fontRow,"+",function() setFont(settings.font+1) end); fontUp.Position=UDim2.new(1,-41,0,13); fontUp.Size=UDim2.fromOffset(30,34)
+V.groupHeading("ABOUT")
 local about=settingRow("Relax UI / Delta","Native UI prototype · 不连接执行环境")
 local destroyBtn=button(about,"关闭界面",function() gui:Destroy() end)
 destroyBtn.Position=UDim2.new(1,-96,0,13); destroyBtn.Size=UDim2.fromOffset(84,34)
@@ -512,52 +700,68 @@ local musicScroll=scroll(mp); list(musicScroll,8)
 local addRow=frame(musicScroll); addRow.Size=UDim2.new(1,-6,0,36)
 local assetBox=input(addRow,"音频资源 ID（数字）"); assetBox.Size=UDim2.new(1,-76,1,0)
 local addSong=button(addRow,"添加",nil); addSong.Position=UDim2.new(1,-70,0,0); addSong.Size=UDim2.fromOffset(70,36)
-local now=frame(musicScroll,T.tile,9); now.Size=UDim2.new(1,-6,0,136); outline(now)
-local art=frame(now,T.active,9); rect(art,12,12,52,52)
-local note=icon(art,"music",T.text,26); rect(note,13,13,26,26)
+local now=frame(musicScroll,T.strip,12); now.Size=UDim2.new(1,-6,0,180); outline(now)
+local art=frame(now,T.active,12); outline(art,Color3.fromHex("#55555F"))
+new("UIGradient",{Color=ColorSequence.new(Color3.fromHex("#44444C"),Color3.fromHex("#151519")),Rotation=45},art)
+V.rings={}
+for i=1,2 do local ring=frame(art,nil,100); local stroke=outline(ring,T.text); stroke.Transparency=i==1 and .86 or .92; V.rings[i]=ring end
+local note=icon(art,"music",T.text,30)
+V.trackKicker=label(now,"NOW PLAYING",9,T.sub,true,true)
 local nowTitle=label(now,"未选择音乐",15,T.text,true); nowTitle.Position=UDim2.fromOffset(76,12); nowTitle.Size=UDim2.new(1,-88,0,25)
 local nowSub=label(now,"添加音频资源 ID",11,T.sub); nowSub.Position=UDim2.fromOffset(76,37); nowSub.Size=UDim2.new(1,-88,0,20)
 local elapsed=label(now,"0:00",11,T.sub,false,true); rect(elapsed,12,72,44,20)
 local duration=label(now,"0:00",11,T.sub,false,true); duration.TextXAlignment=Enum.TextXAlignment.Right; duration.Position=UDim2.new(1,-54,0,72); duration.Size=UDim2.fromOffset(42,20)
 local sliderDrag
-local function slider(p,position,size,onChange,name)
+local function slider(p,position,size,onChange,name,steps)
     local area=new("TextButton",{Text="",AutoButtonColor=false,BackgroundTransparency=1,Position=position,Size=size},p)
     if name then area.Name=name end
     local track=frame(area,T.stroke,2); track.Position=UDim2.new(0,0,.5,-2); track.Size=UDim2.new(1,0,0,4)
     local fill=frame(track,T.accent,2)
     local knob=frame(area,T.accent,3); knob.AnchorPoint=Vector2.new(.5,.5); knob.Size=UDim2.fromOffset(6,14)
     local function set(v)
-        v=math.clamp(v,0,1); fill.Size=UDim2.new(v,0,1,0); knob.Position=UDim2.new(v,0,.5,0)
+        v=math.clamp(v,0,1); if steps then v=math.round(v*steps)/steps end
+        local px=math.round(v*area.AbsoluteSize.X)
+        fill.Size=UDim2.fromOffset(px,4); knob.Position=UDim2.new(0,px,.5,0)
+        area:SetAttribute("Fraction",v)
+        return v
     end
     local function pointer(x)
         local v=math.clamp((x-area.AbsolutePosition.X)/math.max(1,area.AbsoluteSize.X),0,1)
-        set(v); onChange(v)
+        onChange(set(v))
     end
     area.InputBegan:Connect(function(i)
         if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then
             sliderDrag={input=i,move=pointer}; pointer(i.Position.X)
         end
     end)
+    area:GetPropertyChangedSignal("AbsoluteSize"):Connect(function() set(area:GetAttribute("Fraction") or 0) end)
     set(0)
     return set
 end
+V.fontSet=slider(fontRow,UDim2.new(1,-121,0,13),UDim2.fromOffset(76,32),function(v) setFont(12+math.round(v*8)) end,"FontSlider",8)
+V.fontSet((settings.font-12)/8)
 local setSeek=slider(now,UDim2.fromOffset(59,67),UDim2.new(1,-118,0,30),function(v)
     if sound.IsLoaded and sound.TimeLength>0 then sound.TimePosition=v*sound.TimeLength end
-end)
+end,"SeekSlider")
 local volumeLabel=label(now,"音量",11,T.sub); volumeLabel.Position=UDim2.new(1,-126,0,103); volumeLabel.Size=UDim2.fromOffset(32,24)
 local setVolume=slider(now,UDim2.new(1,-86,0,100),UDim2.fromOffset(74,30),function(v) sound.Volume=v end,"VolumeSlider"); setVolume(.6)
 local playerControls=frame(now); rect(playerControls,12,99,190,30)
-local prev=button(playerControls,"|<",nil); rect(prev,0,0,34,30)
-local play=button(playerControls,"播放",nil,true); rect(play,39,0,48,30)
-local nextBtn=button(playerControls,">|",nil); rect(nextBtn,92,0,34,30)
-local repeatBtn=button(playerControls,"顺序",nil); rect(repeatBtn,131,0,54,30)
+local prev=button(playerControls,"",nil); V.prevIcon=icon(prev,"prev",T.text,18)
+local play=button(playerControls,"",nil,true); play:FindFirstChildOfClass("UICorner").CornerRadius=UDim.new(1,0)
+V.playIcon=icon(play,"play",T.ink,20); V.pauseIcon=icon(play,"pause",T.ink,20); V.pauseIcon.Visible=false
+local nextBtn=button(playerControls,"",nil); V.nextIcon=icon(nextBtn,"next",T.text,18)
+local repeatBtn=button(playerControls,"顺序",nil)
 local playlistHead=label(musicScroll,"PLAYLIST",10,T.sub,true,true); playlistHead.Size=UDim2.new(1,-6,0,18)
+V.playlistRule=frame(playlistHead,T.rule); V.playlistRule.Position=UDim2.fromOffset(67,9); V.playlistRule.Size=UDim2.new(1,-67,0,1)
 local songs=frame(musicScroll); songs.Size=UDim2.new(1,-6,0,0); songs.AutomaticSize=Enum.AutomaticSize.Y
 new("UIListLayout",{Padding=UDim.new(0,5),SortOrder=Enum.SortOrder.LayoutOrder},songs)
 local choose,drawSongs
 local function playbackState()
-    play.Text=sound.IsPlaying and "暂停" or "播放"
+    local playing=sound.IsPlaying
+    V.playIcon.Visible=not playing; V.pauseIcon.Visible=playing
+    V.miniPlayIcon.Visible=not playing; V.miniPauseIcon.Visible=playing
     miniTitle.Text=state.tracks[state.track] and ("音频 "..state.tracks[state.track]) or "未选择音乐"
+    V.miniState.Text=playing and "正在播放" or (state.track==0 and "本地播放" or "已暂停")
 end
 drawSongs=function()
     clearRows(songs)
@@ -575,6 +779,7 @@ choose=function(i,start)
     if #state.tracks==0 then toast("请先添加音乐"); return end
     state.track=(i-1)%#state.tracks+1
     local id=state.tracks[state.track]
+    V.paused=false
     sound:Stop(); sound.SoundId="rbxassetid://"..id
     nowTitle.Text="音频 "..id; nowSub.Text=string.format("Roblox audio · %d/%d",state.track,#state.tracks)
     setSeek(0); drawSongs()
@@ -597,11 +802,22 @@ addSong.Activated:Connect(function()
     table.insert(state.tracks,id); assetBox.Text=""
     if state.track==0 then choose(1,false) else drawSongs() end
 end)
-play.Activated:Connect(function()
+function V.togglePlayback()
     if state.track==0 then toast("请先添加音乐"); return end
-    if sound.IsPlaying then sound:Pause() else sound:Resume(); if not sound.IsPlaying then sound:Play() end end
+    if sound.IsPlaying then
+        sound:Pause(); V.paused=true
+    elseif V.paused then
+        V.paused=false; sound:Resume()
+    else
+        sound:Play()
+        local expected=sound.SoundId
+        task.delay(8,function()
+            if alive and sound.SoundId==expected and not sound.IsLoaded then toast("音频未加载，请检查资源权限或 ID") end
+        end)
+    end
     playbackState()
-end)
+end
+play.Activated:Connect(V.togglePlayback)
 prev.Activated:Connect(function() if state.track>0 then choose(state.track-1,true) end end)
 nextBtn.Activated:Connect(function() if state.track>0 then choose(state.track+1,true) end end)
 repeatBtn.Activated:Connect(function()
@@ -611,6 +827,7 @@ repeatBtn.Activated:Connect(function()
 end)
 bind(sound.Ended,function()
     if not alive or #state.tracks==0 then return end
+    V.paused=false
     if state.repeatMode==2 then choose(math.random(1,#state.tracks),true)
     elseif state.repeatMode==0 and state.track<#state.tracks then choose(state.track+1,true)
     else playbackState() end
@@ -631,15 +848,26 @@ end)
 -- Layout follows the live safe-area dimensions, with integer final offsets.
 pageLayouts.editor=function(w,h)
     local y=eHead(w,h); rect(newTabBtn,w-78,0,78,32)
-    rect(tabs,0,y,w,38)
-    local bottom=46
-    local editHeight=math.max(40,h-y-38-bottom-20)
-    rect(editorPanel,0,y+40,w,editHeight); editorScroll.Size=UDim2.fromScale(1,1)
-    rect(editFoot,2,y+40+editHeight,w-4,18); rect(lineCount,0,y+40+editHeight,w-2,18)
-    rect(tools,0,h-40,w,40)
+    local short=h<290
+    local toolH=short and 34 or 40
+    local panelH=math.max(0,h-y-toolH-7)
+    local tabH=short and 32 or 43
+    local footH=panelH<75 and 0 or (short and 22 or 29)
+    rect(editorPanel,0,y,w,panelH)
+    rect(V.tabStrip,0,0,w,tabH); rect(V.tabRule,0,tabH-1,w,1)
+    local metaW=compact and 0 or 54
+    V.editorMeta.Visible=metaW>0; rect(V.editorMeta,w-metaW-8,0,metaW,tabH)
+    rect(tabs,7,short and 2 or 5,w-metaW-14,tabH-(short and 3 or 7))
+    local nextTabHeight=short and 27 or 34
+    if V.tabHeight~=nextTabHeight then V.tabHeight=nextTabHeight; renderTabs() end
+    rect(V.editorArea,0,tabH,w,panelH-tabH-footH)
+    V.editorBottom.Visible=footH>0
+    rect(V.editorBottom,0,panelH-footH,w,footH); rect(V.editorFootRule,0,0,w,1)
+    rect(editFoot,10,0,w-20,footH); rect(lineCount,10,0,w-20,footH)
+    rect(tools,0,h-toolH,w,toolH)
     local x=0
-    for i,b in ipairs(toolbar) do local bw=i==1 and 104 or 56; rect(b,x,0,bw,34); x+=bw+6 end
-    tools.CanvasSize=UDim2.fromOffset(x,38)
+    for i,b in ipairs(toolbar) do local bw=i==1 and (compact and 100 or 110) or 56; rect(b,x,0,bw,toolH-4); x+=bw+6 end
+    tools.CanvasSize=UDim2.fromOffset(x,toolH)
     scheduleMeasure()
 end
 pageLayouts.scripts=function(w,h)
@@ -647,30 +875,59 @@ pageLayouts.scripts=function(w,h)
 end
 pageLayouts.cloud=function(w,h)
     local y=clHead(w,h); rect(cloudSearch,0,y,w-80,36); rect(cloudBtn,w-72,y,72,36)
-    rect(cloudResult,0,y+52,w,70)
+    rect(V.cloudEmpty,0,y+52,w,76); rect(cloudResult,8,4,w-16,68)
 end
 pageLayouts.console=function(w,h)
     local y=cHead(w,h); rect(clearLog,w-62,0,62,32); rect(filters,0,y,w,34)
-    rect(logList,0,y+42,w,h-y-42)
+    filters.CanvasSize=UDim2.fromOffset(240,34)
+    rect(V.consolePanel,0,y+42,w,h-y-42)
+    logList.Position=UDim2.fromOffset(10,10); logList.Size=UDim2.new(1,-20,1,-20)
 end
 pageLayouts.settings=function(w,h)
     local y=seHead(w,h); rect(settingList,0,y,w,h-y)
 end
 pageLayouts.music=function(w,h)
     local y=mHead(w,h); rect(musicScroll,0,y,w,h-y)
-    if w<342 then
-        rect(playerControls,12,99,190,30); volumeLabel.Visible=false
-        setVolume(sound.Volume)
-        -- Volume slider remains visible in wider layouts; narrow layouts use separate row.
-        now.Size=UDim2.new(1,-6,0,169)
-        volumeLabel.Visible=true; volumeLabel.Position=UDim2.fromOffset(12,135)
-        local area=now:FindFirstChild("VolumeSlider")
-        if area then area.Position=UDim2.fromOffset(59,132); area.Size=UDim2.new(1,-71,0,30) end
+    local short=h<290
+    local narrow=w<365
+    local album=short and 55 or (compact and 72 or 96)
+    local pad=short and 9 or 15
+    rect(art,pad,pad,album,album)
+    for i,ring in ipairs(V.rings) do
+        local inset=math.round(album*(i==1 and .13 or .24))
+        rect(ring,inset,inset,album-inset*2,album-inset*2)
+    end
+    rect(note,(album-30)/2,(album-30)/2,30,30)
+    local titleX=pad+album+13
+    rect(V.trackKicker,titleX,pad+1,w-titleX-20,14)
+    rect(nowTitle,titleX,pad+17,w-titleX-20,24)
+    nowTitle.TextSize=compact and 15 or 17
+    rect(nowSub,titleX,pad+39,w-titleX-20,20)
+    local progressY=pad+album+9
+    rect(elapsed,pad,progressY+4,43,20)
+    rect(duration,w-6-pad-43,progressY+4,43,20)
+    local seek=now:FindFirstChild("SeekSlider")
+    rect(seek,pad+46,progressY,w-6-pad*2-92,28)
+    local controlsY=progressY+32
+    local playSize=short and 35 or 44
+    local ctrlH=playSize
+    rect(playerControls,pad,controlsY,190,ctrlH)
+    rect(prev,0,(ctrlH-34)/2,34,34); rect(V.prevIcon,8,8,18,18)
+    rect(play,39,0,playSize,playSize)
+    rect(V.playIcon,(playSize-20)/2,(playSize-20)/2,20,20)
+    rect(V.pauseIcon,(playSize-20)/2,(playSize-20)/2,20,20)
+    rect(nextBtn,44+playSize,(ctrlH-34)/2,34,34); rect(V.nextIcon,8,8,18,18)
+    rect(repeatBtn,83+playSize,(ctrlH-34)/2,54,34)
+    local area=now:FindFirstChild("VolumeSlider")
+    if narrow then
+        local volumeY=controlsY+ctrlH+6
+        rect(volumeLabel,pad,volumeY+3,32,24)
+        rect(area,pad+42,volumeY,w-6-pad*2-42,30)
+        now.Size=UDim2.new(1,-6,0,volumeY+30+pad)
     else
-        now.Size=UDim2.new(1,-6,0,136); volumeLabel.Visible=true
-        volumeLabel.Position=UDim2.new(1,-126,0,103)
-        local area=now:FindFirstChild("VolumeSlider")
-        if area then area.Position=UDim2.new(1,-86,0,100); area.Size=UDim2.fromOffset(74,30) end
+        rect(volumeLabel,w-6-pad-118,controlsY+(ctrlH-24)/2,32,24)
+        rect(area,w-6-pad-78,controlsY+(ctrlH-30)/2,78,30)
+        now.Size=UDim2.new(1,-6,0,controlsY+ctrlH+pad)
     end
 end
 
@@ -687,43 +944,63 @@ layout=function()
     if not alive then return end
     local v=root.AbsoluteSize
     if v.X<=0 or v.Y<=0 then return end
+    V.stopFade()
     local short=v.Y<460
-    local w=math.min(1120,math.max(0,v.X-(short and 12 or 24)))
-    local h=math.min(690,math.max(0,v.Y-(short and 12 or 24)))
+    local w=math.min(1152,math.max(0,v.X-(short and 12 or 24)))
+    local h=math.min(716,math.max(0,v.Y-(short and 12 or 24)))
     compact=w<760 or short
-    local sideW=compact and 54 or 176
-    local headH=short and 44 or 58
-    local footH=settings.status and 28 or 0
+    local sideW=short and 52 or (compact and 56 or 184)
+    local headH=short and 43 or (compact and 50 or 60)
+    local footH=settings.status and (short and 25 or (compact and 28 or 32)) or 0
     cancel(window)
     target=positionWindow(w,h)
     rect(window,target.X,target.Y,w,h)
     if minimized then window.Visible=false end
-    rect(header,0,0,w,headH); rect(border,0,headH-1,w,1)
-    rect(logo,10,math.round((headH-34)/2),34,34)
-    rect(brand,54,6,120,20); rect(subtitle,54,24,150,14)
-    rect(version,220,0,120,headH); version.Visible=w>=470
+    rect(header,0,0,w,headH); rect(border,0,headH-1,w,1); rect(V.sheen,1,0,w-2,1)
+    local logoSize=short and 29 or (compact and 31 or 36)
+    rect(logo,10,(headH-logoSize)/2,logoSize,logoSize)
+    rect(logoIcon,(logoSize-26)/2,(logoSize-26)/2,26,26)
+    brand.TextSize=compact and 12 or 14
+    subtitle.Visible=not short and w>440
+    rect(brand,logoSize+20,subtitle.Visible and 10 or 0,110,subtitle.Visible and 20 or headH)
+    rect(subtitle,logoSize+20,31,145,14)
+    V.versionBg.Visible=not compact; rect(V.versionBg,190,(headH-21)/2,48,21); rect(version,0,0,48,21)
+    V.statusDot.Visible=not compact; V.statusText.Visible=not compact
+    rect(V.statusDot,w-169,(headH-6)/2,6,6); rect(V.statusText,w-156,0,100,headH)
     rect(minimize,w-45,math.round((headH-34)/2),34,34)
     rect(sidebar,0,headH,sideW,h-headH-footH)
     rect(sideRule,sideW-1,0,1,h-headH-footH)
     rect(navScroll,0,0,sideW-1,h-headH-footH)
-    local itemH=short and 36 or 42
-    local y=8
-    for _,d in ipairs(defs) do
+    local itemH=short and 33 or (compact and 40 or 42)
+    local y=short and 4 or 10
+    V.workLabel.Visible=not compact; V.mediaLabel.Visible=not compact
+    if not compact then rect(V.workLabel,15,y,sideW-26,17); y+=24 end
+    for i,d in ipairs(defs) do
+        if i==6 and not compact then y+=8; rect(V.mediaLabel,15,y,sideW-26,17); y+=23 end
         local k=d[1]; local b=navs[k]; rect(b,5,y,sideW-11,itemH)
         rect(navIcons[k],compact and math.round((sideW-11-20)/2) or 10,math.round((itemH-20)/2),20,20)
         navLabels[k].Visible=not compact; rect(navLabels[k],40,0,sideW-55,itemH)
         rect(b:FindFirstChild("Indicator"),0,9,2,itemH-18)
-        y+=itemH+5
+        y+=itemH+(short and 2 or 5)
     end
     mini.Visible=not compact
-    if not compact then rect(mini,5,y+12,sideW-11,42); rect(miniIcon,9,11,20,20); rect(miniTitle,37,0,sideW-56,42); y+=62 end
+    if not compact then
+        y=math.max(y+12,h-headH-footH-64)
+        rect(mini,8,y,sideW-17,48)
+        rect(V.miniCover,6,7,34,34); rect(miniIcon,7,7,20,20)
+        rect(miniTitle,47,7,sideW-100,17); rect(V.miniState,47,25,sideW-100,14)
+        rect(V.miniPlay,sideW-52,9,26,30)
+        y+=54
+    end
     navScroll.CanvasSize=UDim2.fromOffset(0,y+4)
-    local pad=short and 10 or 16
+    local padX=short and 10 or (compact and 12 or 22)
+    local padY=short and 8 or (compact and 12 or 20)
+    V.pageX=padX; V.pageY=padY
     rect(workspace,sideW,headH,w-sideW,h-headH-footH)
-    pw=math.max(0,w-sideW-pad*2); ph=math.max(0,h-headH-footH-pad*2)
+    pw=math.max(0,w-sideW-padX*2); ph=math.max(0,h-headH-footH-padY-(short and 8 or 16))
     for k,p in pairs(pages) do
         cancel(p)
-        rect(p,pad,pad,pw,ph)
+        rect(p,padX,padY,pw,ph)
         if pageLayouts[k] then pageLayouts[k](pw,ph) end
     end
     footer.Visible=settings.status
@@ -734,19 +1011,22 @@ layout=function()
 end
 -- Keep a page's margin when sliding in. Replace origin with the current inset.
 go=function(key,instant)
-    if not pages[key] then return end
+    if not pages[key] or (key==activePage and not instant) then return end
+    V.stopFade()
+    code:ReleaseFocus()
     activePage=key
-    local pad=root.AbsoluteSize.Y<460 and 10 or 16
+    local px,py=V.pageX or 10,V.pageY or 8
     for k,p in pairs(pages) do
         cancel(p); p.Visible=k==key
-        p.Position=UDim2.fromOffset(pad,pad)
+        p.Position=UDim2.fromOffset(px,py)
         if k==key and not instant and settings.motion then
-            p.Position=UDim2.fromOffset(pad+12,pad)
-            animate(p,.24,{Position=UDim2.fromOffset(pad,pad)})
+            p.Position=UDim2.fromOffset(px+12,py)
+            animate(p,.28,{Position=UDim2.fromOffset(px,py)})
+            V.fade(p,.40,1,.28)
         end
     end
     for k,b in pairs(navs) do
-        animate(b,.12,{BackgroundColor3=k==key and T.active or T.side})
+        animate(b,instant and 0 or .14,{BackgroundColor3=k==key and T.active or T.side})
         navLabels[k].TextColor3=k==key and T.text or T.sub
         b:FindFirstChild("Indicator").Visible=k==key
     end
@@ -754,19 +1034,23 @@ end
 local transition=0
 local function showWindow(on)
     transition+=1; local id=transition
+    V.stopFade()
     minimized=not on; launcher.Visible=not on
     cancel(window)
     if on then
         window.Visible=true
         if settings.motion then
-            window.Position=UDim2.fromOffset(target.X,target.Y+12)
-            animate(window,.24,{Position=UDim2.fromOffset(target.X,target.Y)})
+            window.Position=UDim2.fromOffset(target.X,target.Y+18)
+            animate(window,.28,{Position=UDim2.fromOffset(target.X,target.Y)})
+            V.fade(window,.15,1,.28)
         else window.Position=UDim2.fromOffset(target.X,target.Y) end
     else
         code:ReleaseFocus()
         if settings.motion then
-            animate(window,.18,{Position=UDim2.fromOffset(target.X,target.Y+16)})
-            task.delay(.19,function() if alive and transition==id and minimized then window.Visible=false end end)
+            animate(window,.18,{Position=UDim2.fromOffset(target.X,target.Y+18)})
+            V.fade(window,1,0,.18,function()
+                if alive and transition==id and minimized then window.Visible=false end
+            end)
         else window.Visible=false end
     end
 end
@@ -776,7 +1060,8 @@ header.Active=true
 header.InputBegan:Connect(function(i)
     if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then
         if i.Position.X>=minimize.AbsolutePosition.X-4 then return end
-        cancel(window); drag={input=i,start=Vector2.new(i.Position.X,i.Position.Y),offset=offset}
+        if minimized then return end
+        V.stopFade(); cancel(window); drag={input=i,start=Vector2.new(i.Position.X,i.Position.Y),offset=offset}
     end
 end)
 bind(UIS.InputChanged,function(i)
@@ -798,11 +1083,12 @@ end)
 bind(root:GetPropertyChangedSignal("AbsoluteSize"),layout)
 gui.Destroying:Connect(function()
     alive=false; drag=nil; sliderDrag=nil
-    for _,t in pairs(tweens) do t:Cancel() end
+    V.stopFade()
+    for o in pairs(tweens) do cancel(o) end
     for _,c in ipairs(links) do c:Disconnect() end
     table.clear(links); sound:Stop(); sound:Destroy()
 end)
 
 addTab("Untitled 1","-- Relax UI native preview\n-- This editor does not execute code.\n\nprint(\"Hello, world!\")\n")
-drawFiles(); drawSongs(); log("info","Relax UI native preview ready")
+drawFiles(); drawSongs(); log("info","Relax UI native preview 0.2 ready")
 layout(); go("editor",true)
