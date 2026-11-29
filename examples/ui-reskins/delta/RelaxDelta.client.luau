@@ -1,8 +1,9 @@
 --!nonstrict
--- Relax UI / Delta visual prototype 0.2 — V0.3 HTML visual parity
+-- Relax UI / Delta native prototype 0.3 — mobile-first visual and layout refactor
 -- Native Roblox client UI. Place this LocalScript in StarterPlayerScripts.
 -- No executor, injection, remote code retrieval, or arbitrary code execution.
--- Original implementation; design reference: preview.html (V0.3).
+-- Original implementation; visual references: preview.html (V0.3), Volt, Better Delta UI, DeltaCustomizationModule.
+-- User-provided references inform layout only. No third-party implementation code is embedded.
 
 local Players = game:GetService("Players")
 local UIS = game:GetService("UserInputService")
@@ -32,7 +33,9 @@ local T = {
 local settings = { motion = true, status = true, font = 14 }
 local alive, links = true, {}
 local tweens = setmetatable({}, { __mode = "k" })
-local V = {} -- Visual-only references and transition state.
+local V = { touch = UIS.TouchEnabled and not UIS.MouseEnabled } -- Visual controller state.
+V.guiService = game:GetService("GuiService")
+V.logService = game:GetService("LogService")
 local function new(class, props, p)
     local o = Instance.new(class)
     for k, v in pairs(props or {}) do o[k] = v end
@@ -68,72 +71,35 @@ local function animate(o, duration, props)
     end)
     t:Play()
 end
--- Native property fade: no offscreen CanvasGroup, no whole-window scale.
--- At most one page/window fade at a time. Restores every original alpha on interruption.
+-- One lightweight native veil per transition instead of rewriting hundreds
+-- of descendant alphas each frame. Text is always rendered by native controls.
 function V.stopFade()
-    local f = V.fadeState
+    local f=V.fadeState
     if not f then return end
-    V.fadeState = nil
-    if f.changed then f.changed:Disconnect() end
-    if f.completed then f.completed:Disconnect() end
+    V.fadeState=nil
+    if f.connection then f.connection:Disconnect() end
     f.tween:Cancel()
     f.tween:Destroy()
-    f.value:Destroy()
-    for _, r in ipairs(f.records) do
-        if r.object.Parent then r.object[r.property] = r.alpha end
-    end
+    f.veil:Destroy()
 end
 function V.fade(target, from, to, seconds, done)
     V.stopFade()
     if not settings.motion then if done then done() end; return end
-    local records = {}
-    local function collect(o)
-        if o:IsA("GuiObject") then
-            if not o.Visible then return end
-            local function add(prop)
-                local a = o[prop]
-                if a < 1 then table.insert(records,{object=o,property=prop,alpha=a}) end
-            end
-            add("BackgroundTransparency")
-            if o:IsA("TextLabel") or o:IsA("TextButton") or o:IsA("TextBox") then
-                add("TextTransparency"); add("TextStrokeTransparency")
-            elseif o:IsA("ImageLabel") or o:IsA("ImageButton") then
-                add("ImageTransparency")
-            end
-            if o:IsA("ScrollingFrame") then add("ScrollBarImageTransparency") end
-        elseif o:IsA("UIStroke") and o.Enabled and o.Transparency < 1 then
-            table.insert(records,{object=o,property="Transparency",alpha=o.Transparency})
-        end
-        if #records > 480 then return end
-        for _, child in ipairs(o:GetChildren()) do
-            collect(child)
-            if #records > 480 then break end
-        end
-    end
-    collect(target)
-    -- Large document lists keep the position animation without hundreds of alpha updates.
-    if #records == 0 or #records > 480 then
-        if done then task.delay(seconds,function() if alive then done() end end) end
-        return
-    end
-    local value = Instance.new("NumberValue")
-    value.Value = from
-    local t = TweenService:Create(value,TweenInfo.new(seconds,Enum.EasingStyle.Quint,Enum.EasingDirection.Out),{Value=to})
-    local f = {records=records,value=value,tween=t}
+    local veil=new("Frame",{Name="TransitionVeil",BackgroundColor3=T.panel,
+        BackgroundTransparency=from,BorderSizePixel=0,Active=false,
+        Interactable=false,Size=UDim2.fromScale(1,1),ZIndex=100},target)
+    local radius=target:FindFirstChildOfClass("UICorner")
+    if radius then new("UICorner",{CornerRadius=radius.CornerRadius},veil) end
+    local tween=TweenService:Create(veil,TweenInfo.new(seconds,Enum.EasingStyle.Quint,
+        Enum.EasingDirection.Out),{BackgroundTransparency=to})
+    local f={veil=veil,tween=tween}
     V.fadeState=f
-    local function apply(alpha)
-        for _,r in ipairs(records) do
-            if r.object.Parent then r.object[r.property]=1-(1-r.alpha)*alpha end
-        end
-    end
-    apply(from)
-    f.changed=value:GetPropertyChangedSignal("Value"):Connect(function() apply(value.Value) end)
-    f.completed=t.Completed:Connect(function()
+    f.connection=tween.Completed:Connect(function(playback)
         if V.fadeState~=f then return end
-        if done then done() end
         V.stopFade()
+        if playback==Enum.PlaybackState.Completed and done and alive then done() end
     end)
-    t:Play()
+    tween:Play()
 end
 local function rect(o, x, y, w, h)
     o.Position = UDim2.fromOffset(math.round(x), math.round(y))
@@ -263,6 +229,8 @@ end
 local gui = new("ScreenGui", { Name = "RelaxDeltaPreview", ResetOnSpawn = false,
     IgnoreGuiInset = false, ZIndexBehavior = Enum.ZIndexBehavior.Sibling, DisplayOrder = 20 }, parent)
 local root = frame(gui); root.Size = UDim2.fromScale(1,1)
+pcall(function() gui.ScreenInsets=Enum.ScreenInsets.CoreUISafeInsets end)
+root.ClipsDescendants=false
 local sound = new("Sound", { Name = "RelaxDeltaMusic", Volume = .6 }, SoundService)
 local window = frame(root,T.panel,16); outline(window,Color3.fromHex("#36363A")); window.ClipsDescendants = true
 local header = frame(window,T.header)
@@ -271,21 +239,22 @@ local logo = frame(header,T.accent,9)
 local logoIcon=icon(logo,"brand",T.ink,26); rect(logoIcon,4,4,26,26)
 local brand = label(header,"RELAX UI",15,T.text,true)
 local subtitle = label(header,"DELTA / INTERFACE",10,T.sub,true)
-local version = label(header,"V0.2",10,T.sub,false,true)
+local version = label(header,"V0.3",10,T.sub,false,true)
 V.versionBg=frame(header,T.tile,4); outline(V.versionBg); version.Parent=V.versionBg; version.TextXAlignment=Enum.TextXAlignment.Center
 V.statusDot=frame(header,T.sub,4)
 V.statusText=label(header,"原生 UI 预览",11,T.sub)
 V.sheen=frame(header,Color3.fromHex("#FFFFFF")); V.sheen.BackgroundTransparency=.93
 local minimize = button(header,"—",nil)
 local sidebar = frame(window,T.side)
-local navScroll = scroll(sidebar)
+local navScroll = scroll(sidebar); navScroll.ScrollBarThickness=2
+sidebar.ClipsDescendants=true
 local sideRule = frame(sidebar,T.stroke)
 local workspace = frame(window); workspace.ClipsDescendants = true
 local footer = frame(window,T.header)
 local footRule = frame(footer,T.stroke)
 local foot = label(footer,"RELAX UI / DELTA",10,T.sub,true)
 local metricsLabel = label(footer,"Ln 1 · 14 px",11,T.sub,false,true)
-local modeLabel = label(footer,"NATIVE PREVIEW",10,T.sub,false,true)
+local modeLabel = label(footer,"LOCAL UI",10,T.sub,false,true)
 modeLabel.TextXAlignment = Enum.TextXAlignment.Right
 local launcher = button(root,"",nil,true)
 launcher.Visible = false
@@ -333,18 +302,18 @@ local compact=false
 local function makePage(key,title,desc,index)
     local p=frame(workspace); p.Name=key; p.Visible=key=="editor"; p.ClipsDescendants=true
     local eyebrow=label(p,string.format("%s / %02d",key=="settings" and "PREFERENCES" or key=="music" and "MEDIA" or "WORKSPACE",index),9,T.muted,true,true)
-    local head=label(p,title,23,T.text,true)
+    local head=label(p,title,22,T.text,true)
     local details=label(p,desc,12,T.sub)
     pages[key]=p
     return p, function(w,h)
-        local short = h < 290
-        head.TextSize=short and 16 or (compact and 18 or 23)
+        local short = h < 265 or V.shortLayout
+        head.TextSize=short and 17 or (compact and 19 or 22)
         rect(eyebrow,0,0,w,13)
         rect(head,0,17,w,29)
         rect(details,0,47,w,17)
         eyebrow.Visible=not short; details.Visible=not short
         if short then rect(head,0,0,w,25) end
-        return short and 32 or 72
+        return short and 30 or 66
     end
 end
 local go
@@ -365,11 +334,11 @@ for i,d in ipairs(defs) do
     end)
     b.Activated:Connect(function() go(key) end)
 end
-local mini = frame(navScroll,T.strip,9); outline(mini)
+local mini = frame(sidebar,T.strip,9); outline(mini)
 V.miniCover=button(mini,"",function() go("music") end)
 local miniIcon=icon(V.miniCover,"music",T.text,20)
-local miniTitle=label(mini,"未选择音乐",10,T.text,true)
-V.miniState=label(mini,"本地播放",10,T.sub)
+local miniTitle=label(mini,"未选择音乐",12,T.text,true)
+V.miniState=label(mini,"本地播放",11,T.sub)
 V.miniPlay=button(mini,"",function() if V.togglePlayback then V.togglePlayback() end end)
 V.miniPlay.BackgroundTransparency=1; V.miniPlay:FindFirstChildOfClass("UIStroke").Transparency=1
 V.miniPlayIcon=icon(V.miniPlay,"play",T.text,16); rect(V.miniPlayIcon,5,7,16,16)
@@ -390,13 +359,27 @@ V.editorArea=frame(editorPanel)
 V.gutterWrap=frame(V.editorArea); V.gutterWrap.ClipsDescendants=true
 V.gutterRule=frame(V.gutterWrap,T.rule)
 local editorScroll=scroll(V.editorArea,Enum.ScrollingDirection.XY)
+editorScroll.ScrollBarThickness=3
+editorScroll.VerticalScrollBarInset=Enum.ScrollBarInset.None
+editorScroll.HorizontalScrollBarInset=Enum.ScrollBarInset.None
+editorScroll.ElasticBehavior=Enum.ElasticBehavior.Never
+V.editorArea.ClipsDescendants=true
 local gutter=label(V.gutterWrap,"1",settings.font,T.muted,false,true)
 gutter.TextXAlignment=Enum.TextXAlignment.Right; gutter.TextYAlignment=Enum.TextYAlignment.Top
-gutter.TextTruncate=Enum.TextTruncate.None
+gutter.TextTruncate=Enum.TextTruncate.None; gutter.TextWrapped=false; gutter.LineHeight=1.2
 local code = new("TextBox",{Name="Code",BackgroundTransparency=1,BorderSizePixel=0,Text="",
     MultiLine=true,ClearTextOnFocus=false,TextWrapped=false,TextScaled=false,TextSize=settings.font,
     TextColor3=T.text,Font=Enum.Font.Code,TextXAlignment=Enum.TextXAlignment.Left,
-    TextYAlignment=Enum.TextYAlignment.Top},editorScroll)
+    TextYAlignment=Enum.TextYAlignment.Top,LineHeight=1.2,RichText=false,
+    TextEditable=true,AutoLocalize=false,TextStrokeTransparency=1},editorScroll)
+V.probeOne=label(V.editorArea,"M",settings.font,T.text,false,true)
+V.probeTwo=label(V.editorArea,"M\nM",settings.font,T.text,false,true)
+for _,probe in ipairs({V.probeOne,V.probeTwo}) do
+    probe.Position=UDim2.fromOffset(0,0); probe.Size=UDim2.fromOffset(180,100)
+    probe.TextTransparency=1; probe.TextWrapped=false; probe.TextTruncate=Enum.TextTruncate.None
+    probe.TextYAlignment=Enum.TextYAlignment.Top; probe.LineHeight=code.LineHeight
+    probe.Active=false; probe.Interactable=false
+end
 V.editorBottom=frame(editorPanel,T.header)
 V.editorFootRule=frame(V.editorBottom,T.rule)
 local editFoot=label(V.editorBottom,"Luau · UTF-8",10,T.sub,false,true)
@@ -416,44 +399,102 @@ local function cursorStatus()
     local prefix=cursor>0 and string.sub(code.Text,1,cursor-1) or ""
     local _,n=prefix:gsub("\n","")
     metricsLabel.Text=string.format("Ln %d · %d px",n+1,settings.font)
+    return n,prefix:match("([^\n]*)$") or ""
+end
+function V.keyboardOverlap()
+    if not code:IsFocused() then return 0 end
+    local ok,overlap=pcall(function()
+        if not UIS.OnScreenKeyboardVisible then return 0 end
+        local top=UIS.OnScreenKeyboardPosition.Y
+        if not gui.IgnoreGuiInset then top-=V.guiService:GetGuiInset().Y end
+        if top<=0 then return 0 end
+        return math.clamp(editorScroll.AbsolutePosition.Y+editorScroll.AbsoluteSize.Y-top,0,editorScroll.AbsoluteSize.Y)
+    end)
+    return ok and overlap or 0
+end
+function V.followCaret()
+    if not alive or not code:IsFocused() or code.CursorPosition<1 then return end
+    local line,prefix=cursorStatus()
+    local visible=editorScroll.AbsoluteSize
+    if visible.X<=0 or visible.Y<=0 then return end
+    local pitch=V.pitch or math.ceil(settings.font*1.4)
+    local px=TextService:GetTextSize(prefix,settings.font,Enum.Font.Code,Vector2.new(100000,10000)).X
+    local padding=V.codePad or 12
+    local x=padding+px
+    local y=padding+line*pitch
+    local usableY=math.max(20,visible.Y-V.keyboardOverlap())
+    local cv=editorScroll.CanvasPosition
+    local nextX,nextY=cv.X,cv.Y
+    if x<cv.X+padding then nextX=x-padding
+    elseif x>cv.X+visible.X-24 then nextX=x-visible.X+24 end
+    if y<cv.Y+padding then nextY=y-padding
+    elseif y+pitch>cv.Y+usableY-12 then nextY=y+pitch-usableY+12 end
+    local extent=editorScroll.CanvasSize
+    editorScroll.CanvasPosition=Vector2.new(
+        math.round(math.clamp(nextX,0,math.max(0,extent.X.Offset-visible.X))),
+        math.round(math.clamp(nextY,0,math.max(0,extent.Y.Offset-visible.Y))))
 end
 local function measure()
     if not alive then return end
+    local area=V.editorArea.AbsoluteSize
+    if area.X<8 or area.Y<8 then return end
     local raw=code.Text
     local fontSize=settings.font
-    local count=1
-    for _ in string.gmatch(raw,"\n") do count+=1 end
     local limit=Vector2.new(100000,100000)
-    local one=TextService:GetTextSize("M",fontSize,Enum.Font.Code,limit).Y
-    local two=TextService:GetTextSize("M\nM",fontSize,Enum.Font.Code,limit).Y
-    local basePitch=math.max(1,two-one)
-    local pitch=math.max(23,fontSize+4,basePitch)
-    code.LineHeight=pitch/basePitch; gutter.LineHeight=code.LineHeight
-    if V.lineCount~=count then
-        local nums=table.create(count)
-        for i=1,count do nums[i]=tostring(i) end
-        gutter.Text=table.concat(nums,"\n"); V.lineCount=count
+    local one=V.probeOne.TextBounds.Y
+    local pitch=V.probeTwo.TextBounds.Y-one
+    if one<=0 then one=TextService:GetTextSize("M",fontSize,Enum.Font.Code,limit).Y end
+    if pitch<=1 then
+        local two=TextService:GetTextSize("M\nM",fontSize,Enum.Font.Code,limit).Y
+        pitch=math.max(fontSize,two-one)*code.LineHeight
     end
+    V.pitch=math.max(fontSize,pitch)
     if V.measuredText~=raw or V.measuredFont~=fontSize then
+        local count=1
+        for _ in raw:gmatch("\n") do count+=1 end
+        if V.lineCount~=count then
+            local nums=table.create(count)
+            for i=1,count do nums[i]=tostring(i) end
+            gutter.Text=table.concat(nums,"\n"); V.lineCount=count
+        end
+        -- One native text measurement per changed document, rather than one per line.
         V.measuredText=raw; V.measuredFont=fontSize
         V.measuredWidth=TextService:GetTextSize(raw,fontSize,Enum.Font.Code,limit).X
     end
-    local gw=math.max(compact and 36 or 48,math.round(#tostring(count)*fontSize*.65+12))
-    local area=V.editorArea.AbsoluteSize
-    rect(V.gutterWrap,0,0,gw,area.Y)
-    rect(V.gutterRule,gw-1,0,1,area.Y)
-    rect(editorScroll,gw,0,area.X-gw,area.Y)
-    local width=math.max(0,area.X-gw-20,V.measuredWidth+28)
-    local height=math.max(0,area.Y-22,count*pitch+one)
-    rect(gutter,3,9-editorScroll.CanvasPosition.Y,gw-12,height)
-    rect(code,12,9,width,height)
-    editorScroll.CanvasSize=UDim2.fromOffset(width+24,height+19)
+    local count=V.lineCount or 1
+    local gw=math.max(compact and 36 or 46,math.round(#tostring(count)*fontSize*.65+12))
+    local viewW=math.max(0,math.floor(area.X-gw))
+    local viewH=math.max(0,math.floor(area.Y))
+    local pad=V.shortLayout and 9 or 12
+    V.codePad=pad
+    rect(V.gutterWrap,0,0,gw,viewH)
+    rect(V.gutterRule,gw-1,0,1,viewH)
+    rect(editorScroll,gw,0,viewW,viewH)
+    local contentW=math.ceil(math.max(0,V.measuredWidth or 0))
+    local contentH=math.ceil(one+math.max(0,count-1)*V.pitch)
+    local overlap=math.ceil(V.keyboardOverlap())
+    local canvasW=math.max(viewW,contentW+pad*2+4)
+    local canvasH=math.max(viewH,contentH+pad*2+overlap+4)
+    rect(code,pad,pad,math.max(0,canvasW-pad*2),math.max(0,canvasH-pad*2-overlap))
+    rect(gutter,3,pad-math.round(editorScroll.CanvasPosition.Y),gw-12,math.max(contentH+4,viewH))
+    editorScroll.CanvasSize=UDim2.fromOffset(canvasW,canvasH)
+    local overflowX=canvasW>viewW+1
+    local overflowY=canvasH>viewH+1
+    editorScroll.ScrollingEnabled=overflowX or overflowY
+    editorScroll.ScrollBarImageTransparency=(overflowX or overflowY) and .32 or 1
+    editorScroll.ScrollingDirection=overflowX and (overflowY and Enum.ScrollingDirection.XY or Enum.ScrollingDirection.X) or Enum.ScrollingDirection.Y
+    local cv=editorScroll.CanvasPosition
+    local cx,cy=math.clamp(cv.X,0,math.max(0,canvasW-viewW)),math.clamp(cv.Y,0,math.max(0,canvasH-viewH))
+    if cv.X~=cx or cv.Y~=cy then editorScroll.CanvasPosition=Vector2.new(cx,cy) end
     lineCount.Text=tostring(count).." lines"; cursorStatus()
 end
 local function scheduleMeasure()
     if measurePending or not alive then return end
     measurePending=true
-    task.defer(function() measurePending=false; if alive then measure() end end)
+    task.defer(function()
+        measurePending=false
+        if alive then measure(); V.followCaret() end
+    end)
 end
 local renderTabs,renderEditor,drawFiles
 local function addTab(name,text)
@@ -509,15 +550,21 @@ bind(code:GetPropertyChangedSignal("Text"),function()
     local t=currentTab(); if t then t.text=code.Text end
     scheduleMeasure()
 end)
-bind(code:GetPropertyChangedSignal("CursorPosition"),cursorStatus)
+bind(code:GetPropertyChangedSignal("CursorPosition"),function() cursorStatus(); V.followCaret() end)
+bind(code.Focused,scheduleMeasure); bind(code.FocusLost,scheduleMeasure)
+bind(V.probeOne:GetPropertyChangedSignal("TextBounds"),scheduleMeasure)
+bind(V.probeTwo:GetPropertyChangedSignal("TextBounds"),scheduleMeasure)
+for _,prop in ipairs({"OnScreenKeyboardVisible","OnScreenKeyboardPosition","OnScreenKeyboardSize"}) do
+    pcall(function() bind(UIS:GetPropertyChangedSignal(prop),scheduleMeasure) end)
+end
 bind(V.editorArea:GetPropertyChangedSignal("AbsoluteSize"),scheduleMeasure)
 bind(editorScroll:GetPropertyChangedSignal("CanvasPosition"),function()
-    gutter.Position=UDim2.fromOffset(3,9-math.round(editorScroll.CanvasPosition.Y))
+    gutter.Position=UDim2.fromOffset(3,(V.codePad or 12)-math.round(editorScroll.CanvasPosition.Y))
 end)
 newTabBtn.Activated:Connect(function() addTab() end)
 
 -- Console only reports actions taken within this preview.
-local cp,cHead=makePage("console","控制台","仅展示本地预览状态",4)
+local cp,cHead=makePage("console","控制台","Roblox 客户端输出 · 本地显示",4)
 local filters=scroll(cp,Enum.ScrollingDirection.X); filters.ScrollBarThickness=2
 V.consolePanel=frame(cp,T.field,8); outline(V.consolePanel)
 local logList=scroll(V.consolePanel); list(logList,3)
@@ -539,8 +586,20 @@ end
 local function log(kind,msg)
     table.insert(state.logs,{kind=kind,msg=tostring(msg),time=os.date("%H:%M:%S")})
     if #state.logs>150 then table.remove(state.logs,1) end
-    drawLogs()
+    if V.logPending or not alive then return end
+    V.logPending=true
+    task.delay(.08,function()
+        V.logPending=false
+        if alive and activePage=="console" then drawLogs() end
+    end)
 end
+V.drawLogs=drawLogs
+bind(V.logService.MessageOut,function(message,kind)
+    local text=tostring(message)
+    if #text>2048 then text=text:sub(1,2048).."…" end
+    local level=kind==Enum.MessageType.MessageWarning and "warn" or kind==Enum.MessageType.MessageError and "red" or "info"
+    log(level,text)
+end)
 for i,d in ipairs({{"all","全部"},{"info","信息"},{"warn","警告"},{"red","错误"}}) do
     local b=button(filters,d[2],function()
         state.filter=d[1]
@@ -602,8 +661,7 @@ local function tool(text,fn,primary)
     table.insert(toolbar,b)
 end
 tool("执行 · 预览",function()
-    log("info","Preview action: "..(currentTab() and currentTab().name or "").." (no execution)")
-    toast("预览按钮：不会执行代码")
+    toast("此独立界面未连接执行环境")
 end,true)
 tool("清空",function() code.Text=""; toast("已清空") end)
 tool("粘贴",function() code:CaptureFocus(); toast("请使用系统粘贴操作") end)
@@ -686,6 +744,7 @@ fontVal.TextXAlignment=Enum.TextXAlignment.Center; fontVal.Position=UDim2.new(1,
 local function setFont(n)
     settings.font=math.clamp(math.round(n),12,20)
     fontVal.Text=tostring(settings.font); code.TextSize=settings.font; gutter.TextSize=settings.font
+    V.probeOne.TextSize=settings.font; V.probeTwo.TextSize=settings.font
     scheduleMeasure()
 end
 V.groupHeading("ABOUT")
@@ -848,11 +907,11 @@ end)
 -- Layout follows the live safe-area dimensions, with integer final offsets.
 pageLayouts.editor=function(w,h)
     local y=eHead(w,h); rect(newTabBtn,w-78,0,78,32)
-    local short=h<290
+    local short=h<265 or V.shortLayout
     local toolH=short and 34 or 40
     local panelH=math.max(0,h-y-toolH-7)
-    local tabH=short and 32 or 43
-    local footH=panelH<75 and 0 or (short and 22 or 29)
+    local tabH=short and 31 or 41
+    local footH=panelH<100 and 0 or (short and 21 or 27)
     rect(editorPanel,0,y,w,panelH)
     rect(V.tabStrip,0,0,w,tabH); rect(V.tabRule,0,tabH-1,w,1)
     local metaW=compact and 0 or 54
@@ -888,8 +947,8 @@ pageLayouts.settings=function(w,h)
 end
 pageLayouts.music=function(w,h)
     local y=mHead(w,h); rect(musicScroll,0,y,w,h-y)
-    local short=h<290
-    local narrow=w<365
+    local short=h<265 or V.shortLayout
+    local narrow=w<390
     local album=short and 55 or (compact and 72 or 96)
     local pad=short and 9 or 15
     rect(art,pad,pad,album,album)
@@ -911,7 +970,7 @@ pageLayouts.music=function(w,h)
     local controlsY=progressY+32
     local playSize=short and 35 or 44
     local ctrlH=playSize
-    rect(playerControls,pad,controlsY,190,ctrlH)
+    rect(playerControls,pad,controlsY,math.min(190,w-2*pad-6),ctrlH)
     rect(prev,0,(ctrlH-34)/2,34,34); rect(V.prevIcon,8,8,18,18)
     rect(play,39,0,playSize,playSize)
     rect(V.playIcon,(playSize-20)/2,(playSize-20)/2,20,20)
@@ -945,13 +1004,22 @@ layout=function()
     local v=root.AbsoluteSize
     if v.X<=0 or v.Y<=0 then return end
     V.stopFade()
-    local short=v.Y<460
-    local w=math.min(1152,math.max(0,v.X-(short and 12 or 24)))
-    local h=math.min(716,math.max(0,v.Y-(short and 12 or 24)))
-    compact=w<760 or short
-    local sideW=short and 52 or (compact and 56 or 184)
-    local headH=short and 43 or (compact and 50 or 60)
-    local footH=settings.status and (short and 25 or (compact and 28 or 32)) or 0
+    local landscape=v.X>v.Y*1.35
+    local touch=V.touch or (UIS.TouchEnabled and v.Y<740)
+    local edge=touch and 8 or 12
+    local availW,availH=math.max(0,v.X-edge*2),math.max(0,v.Y-edge*2)
+    -- Use viewport fractions on phones and a cap on desktop, not a fixed reference canvas.
+    local w=math.min(1080,availW,math.max(math.min(availW,400),math.round(v.X*(touch and .88 or .86))))
+    local h=math.min(650,availH,math.max(math.min(availH,330),math.round(v.Y*(touch and .87 or .86))))
+    local short=h<400 or (touch and landscape and h<550)
+    V.shortLayout=short
+    compact=w<690
+    local labels=w>=600
+    local sideW=labels and (short and 132 or 172) or 50
+    local headH=short and 43 or 56
+    local footH=settings.status and (short and 24 or 30) or 0
+    local bodyH=math.max(0,h-headH-footH)
+    V.navLabelsVisible=labels
     cancel(window)
     target=positionWindow(w,h)
     rect(window,target.X,target.Y,w,h)
@@ -964,39 +1032,48 @@ layout=function()
     subtitle.Visible=not short and w>440
     rect(brand,logoSize+20,subtitle.Visible and 10 or 0,110,subtitle.Visible and 20 or headH)
     rect(subtitle,logoSize+20,31,145,14)
-    V.versionBg.Visible=not compact; rect(V.versionBg,190,(headH-21)/2,48,21); rect(version,0,0,48,21)
-    V.statusDot.Visible=not compact; V.statusText.Visible=not compact
+    V.versionBg.Visible=not short and w>=610; rect(V.versionBg,190,(headH-21)/2,48,21); rect(version,0,0,48,21)
+    V.statusDot.Visible=not short and w>=610; V.statusText.Visible=V.statusDot.Visible
     rect(V.statusDot,w-169,(headH-6)/2,6,6); rect(V.statusText,w-156,0,100,headH)
     rect(minimize,w-45,math.round((headH-34)/2),34,34)
-    rect(sidebar,0,headH,sideW,h-headH-footH)
-    rect(sideRule,sideW-1,0,1,h-headH-footH)
-    rect(navScroll,0,0,sideW-1,h-headH-footH)
-    local itemH=short and 33 or (compact and 40 or 42)
+    rect(sidebar,0,headH,sideW,bodyH)
+    rect(sideRule,sideW-1,0,1,bodyH)
+    local miniH=bodyH>=180 and (labels and 44 or 40) or 0
+    local navH=math.max(0,bodyH-miniH-(miniH>0 and 8 or 0))
+    rect(navScroll,0,0,sideW-1,navH)
+    local itemH=short and 34 or 41
+    local gap=short and 2 or 4
     local y=short and 4 or 10
-    V.workLabel.Visible=not compact; V.mediaLabel.Visible=not compact
-    if not compact then rect(V.workLabel,15,y,sideW-26,17); y+=24 end
+    V.workLabel.Visible=labels and not short; V.mediaLabel.Visible=labels and not short
+    if V.workLabel.Visible then rect(V.workLabel,12,y,sideW-22,16); y+=22 end
     for i,d in ipairs(defs) do
-        if i==6 and not compact then y+=8; rect(V.mediaLabel,15,y,sideW-26,17); y+=23 end
+        if i==6 and V.mediaLabel.Visible then y+=6; rect(V.mediaLabel,12,y,sideW-22,16); y+=21 end
         local k=d[1]; local b=navs[k]; rect(b,5,y,sideW-11,itemH)
-        rect(navIcons[k],compact and math.round((sideW-11-20)/2) or 10,math.round((itemH-20)/2),20,20)
-        navLabels[k].Visible=not compact; rect(navLabels[k],40,0,sideW-55,itemH)
-        rect(b:FindFirstChild("Indicator"),0,9,2,itemH-18)
-        y+=itemH+(short and 2 or 5)
+        rect(navIcons[k],labels and 8 or (sideW-11-20)/2,(itemH-20)/2,20,20)
+        navLabels[k].Visible=labels
+        navLabels[k].TextSize=short and 12 or 13
+        rect(navLabels[k],34,0,sideW-46,itemH)
+        rect(b:FindFirstChild("Indicator"),0,7,2,itemH-14)
+        y+=itemH+gap
     end
-    mini.Visible=not compact
-    if not compact then
-        y=math.max(y+12,h-headH-footH-64)
-        rect(mini,8,y,sideW-17,48)
-        rect(V.miniCover,6,7,34,34); rect(miniIcon,7,7,20,20)
-        rect(miniTitle,47,7,sideW-100,17); rect(V.miniState,47,25,sideW-100,14)
-        rect(V.miniPlay,sideW-52,9,26,30)
-        y+=54
+    navScroll.CanvasSize=UDim2.fromOffset(0,math.max(navH,y+2))
+    navScroll.ScrollingEnabled=y+2>navH
+    navScroll.ScrollBarImageTransparency=navScroll.ScrollingEnabled and .35 or 1
+    mini.Visible=miniH>0
+    if mini.Visible then
+        rect(mini,5,bodyH-miniH-4,sideW-11,miniH)
+        rect(V.miniCover,labels and 5 or 3,5,30,30); rect(miniIcon,5,5,20,20)
+        local wideMini=labels and sideW>=155
+        miniTitle.Visible=labels; V.miniState.Visible=wideMini
+        V.miniPlay.Visible=wideMini
+        rect(miniTitle,40,wideMini and 5 or 0,sideW-(wideMini and 87 or 53),wideMini and 17 or miniH)
+        rect(V.miniState,40,23,sideW-87,14)
+        rect(V.miniPlay,sideW-43,7,26,30)
     end
-    navScroll.CanvasSize=UDim2.fromOffset(0,y+4)
-    local padX=short and 10 or (compact and 12 or 22)
-    local padY=short and 8 or (compact and 12 or 20)
+    local padX=short and 10 or (compact and 12 or 20)
+    local padY=short and 8 or (compact and 12 or 18)
     V.pageX=padX; V.pageY=padY
-    rect(workspace,sideW,headH,w-sideW,h-headH-footH)
+    rect(workspace,sideW,headH,w-sideW,bodyH)
     pw=math.max(0,w-sideW-padX*2); ph=math.max(0,h-headH-footH-padY-(short and 8 or 16))
     for k,p in pairs(pages) do
         cancel(p)
@@ -1005,9 +1082,12 @@ layout=function()
     end
     footer.Visible=settings.status
     rect(footer,0,h-footH,w,footH); rect(footRule,0,0,w,1)
-    rect(foot,10,0,140,footH); rect(metricsLabel,compact and 126 or 166,0,126,footH)
-    rect(modeLabel,w-132,0,122,footH); modeLabel.Visible=w>385
-    rect(launcher,math.max(0,v.X-60),12,48,48)
+    rect(foot,10,0,118,footH); rect(metricsLabel,compact and 115 or 140,0,120,footH)
+    rect(modeLabel,w-105,0,95,footH); modeLabel.Visible=w>400
+    local lp=V.launchPos or Vector2.new(v.X-62,math.max(8,v.Y*.28))
+    V.launchPos=Vector2.new(math.clamp(lp.X,0,math.max(0,v.X-44)),math.clamp(lp.Y,0,math.max(0,v.Y-44)))
+    rect(launcher,V.launchPos.X,V.launchPos.Y,44,44)
+    rect(launchIcon,8,8,28,28)
 end
 -- Keep a page's margin when sliding in. Replace origin with the current inset.
 go=function(key,instant)
@@ -1015,6 +1095,7 @@ go=function(key,instant)
     V.stopFade()
     code:ReleaseFocus()
     activePage=key
+    if key=="console" and V.drawLogs then V.drawLogs() end
     local px,py=V.pageX or 10,V.pageY or 8
     for k,p in pairs(pages) do
         cancel(p); p.Visible=k==key
@@ -1022,7 +1103,7 @@ go=function(key,instant)
         if k==key and not instant and settings.motion then
             p.Position=UDim2.fromOffset(px+12,py)
             animate(p,.28,{Position=UDim2.fromOffset(px,py)})
-            V.fade(p,.40,1,.28)
+            V.fade(p,.65,1,.24)
         end
     end
     for k,b in pairs(navs) do
@@ -1042,20 +1123,28 @@ local function showWindow(on)
         if settings.motion then
             window.Position=UDim2.fromOffset(target.X,target.Y+18)
             animate(window,.28,{Position=UDim2.fromOffset(target.X,target.Y)})
-            V.fade(window,.15,1,.28)
+            V.fade(window,.35,1,.28)
         else window.Position=UDim2.fromOffset(target.X,target.Y) end
     else
         code:ReleaseFocus()
         if settings.motion then
             animate(window,.18,{Position=UDim2.fromOffset(target.X,target.Y+18)})
-            V.fade(window,1,0,.18,function()
+            V.fade(window,1,.15,.18,function()
                 if alive and transition==id and minimized then window.Visible=false end
             end)
         else window.Visible=false end
     end
 end
 minimize.Activated:Connect(function() showWindow(false) end)
-launcher.Activated:Connect(function() showWindow(true) end)
+launcher.Activated:Connect(function()
+    if not V.launchMoved then showWindow(true) end
+end)
+launcher.InputBegan:Connect(function(i)
+    if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then
+        V.launchMoved=false
+        V.launchDrag={input=i,start=Vector2.new(i.Position.X,i.Position.Y),origin=V.launchPos or Vector2.zero}
+    end
+end)
 header.Active=true
 header.InputBegan:Connect(function(i)
     if i.UserInputType==Enum.UserInputType.MouseButton1 or i.UserInputType==Enum.UserInputType.Touch then
@@ -1065,7 +1154,16 @@ header.InputBegan:Connect(function(i)
     end
 end)
 bind(UIS.InputChanged,function(i)
-    if sliderDrag and (i==sliderDrag.input or (sliderDrag.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement)) then
+    local ld=V.launchDrag
+    if ld and (i==ld.input or (ld.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement)) then
+        local delta=Vector2.new(i.Position.X,i.Position.Y)-ld.start
+        if delta.Magnitude>7 then V.launchMoved=true end
+        if V.launchMoved then
+            local vp=root.AbsoluteSize; local p=ld.origin+delta
+            V.launchPos=Vector2.new(math.round(math.clamp(p.X,0,math.max(0,vp.X-44))),math.round(math.clamp(p.Y,0,math.max(0,vp.Y-44))))
+            launcher.Position=UDim2.fromOffset(V.launchPos.X,V.launchPos.Y)
+        end
+    elseif sliderDrag and (i==sliderDrag.input or (sliderDrag.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement)) then
         sliderDrag.move(i.Position.X)
     elseif drag and (i==drag.input or (drag.input.UserInputType==Enum.UserInputType.MouseButton1 and i.UserInputType==Enum.UserInputType.MouseMovement)) then
         offset=drag.offset+Vector2.new(i.Position.X,i.Position.Y)-drag.start
@@ -1074,6 +1172,10 @@ bind(UIS.InputChanged,function(i)
     end
 end)
 bind(UIS.InputEnded,function(i)
+    if V.launchDrag and i==V.launchDrag.input then
+        V.launchDrag=nil
+        task.delay(.15,function() if alive and not V.launchDrag then V.launchMoved=false end end)
+    end
     if sliderDrag and i==sliderDrag.input then sliderDrag=nil end
     if drag and i==drag.input then drag=nil end
 end)
@@ -1082,13 +1184,13 @@ bind(UIS.InputBegan,function(i,processed)
 end)
 bind(root:GetPropertyChangedSignal("AbsoluteSize"),layout)
 gui.Destroying:Connect(function()
-    alive=false; drag=nil; sliderDrag=nil
+    alive=false; drag=nil; sliderDrag=nil; V.launchDrag=nil
     V.stopFade()
     for o in pairs(tweens) do cancel(o) end
     for _,c in ipairs(links) do c:Disconnect() end
     table.clear(links); sound:Stop(); sound:Destroy()
 end)
 
-addTab("Untitled 1","-- Relax UI native preview\n-- This editor does not execute code.\n\nprint(\"Hello, world!\")\n")
-drawFiles(); drawSongs(); log("info","Relax UI native preview 0.2 ready")
+addTab("Untitled 1","")
+drawFiles(); drawSongs(); log("info","Relax UI native 0.3 ready")
 layout(); go("editor",true)
