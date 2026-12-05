@@ -46,7 +46,8 @@ local function round(parentInstance)
     })
 end
 
-local function text(parentInstance, value, size, y, height, color, font)
+-- Rounded, built-in Nunito family; no external font download.
+local function text(parentInstance, value, size, y, height, color, weight)
     return new("TextLabel", parentInstance, {
         BackgroundTransparency = 1,
         BorderSizePixel = 0,
@@ -57,8 +58,8 @@ local function text(parentInstance, value, size, y, height, color, font)
         TextSize = size,
         TextColor3 = color,
         TextStrokeColor3 = Color3.fromRGB(12, 9, 20),
-        TextStrokeTransparency = 0.7,
-        Font = font,
+        TextStrokeTransparency = 0.92,
+        FontFace = Font.fromName("Nunito", weight or Enum.FontWeight.Regular),
         ZIndex = 8,
         Active = false,
         TextTruncate = Enum.TextTruncate.AtEnd,
@@ -335,12 +336,12 @@ end
 local logoProperty = "ImageTransparency"
 if not logo then
     warn("[VTXLoading] Image backend unavailable; using text fallback. Pass LogoAsset for a Roblox asset ID.")
-    logo = text(group, "VTX", 34, 91, 54, C(241,238,247), Enum.Font.GothamBold)
+    logo = text(group, "VTX", 34, 91, 54, C(241,238,247), Enum.FontWeight.Bold)
     logoProperty = "TextTransparency"
 end
 
-local title = text(group, "I N I T I A L I Z I N G", 14, 202, 30, Color3.fromRGB(190, 181, 210), Enum.Font.GothamMedium)
-local status = text(group, "Loading modules...", 14, 267, 30, Color3.fromRGB(178, 171, 198), Enum.Font.Code)
+local title = text(group, "Initializing", 20, 202, 32, Color3.fromRGB(238, 235, 245), Enum.FontWeight.SemiBold)
+local status = text(group, "Loading modules...", 14, 267, 28, Color3.fromRGB(195, 191, 207), Enum.FontWeight.Regular)
 
 local track = new("Frame", group, {
     AnchorPoint = Vector2.new(0.5, 0.5),
@@ -473,7 +474,7 @@ function loader:Finish(message)
     if not alive or finishing then return end
     self:SetProgress(1, message or "Ready.")
     finishing = true
-    title.Text = "R E A D Y"
+    title.Text = "Ready"
     task.delay(0.36, function()
         if not alive then return end
         release(fadeTween)
